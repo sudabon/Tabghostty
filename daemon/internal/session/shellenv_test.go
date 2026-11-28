@@ -30,7 +30,7 @@ func TestShellEnvDropsInheritedPromptCommand(t *testing.T) {
 	}
 }
 
-func TestShellEnvDropsInheritedWebTabinalAndStaleTabghosttyVars(t *testing.T) {
+func TestShellEnvDropsAllInheritedWebTabinalAndTabghosttyVars(t *testing.T) {
 	t.Setenv("WEBTABINAL_SESSION_ID", "wt-1")
 	t.Setenv("WEBTABINAL_INJECTION", "1")
 	t.Setenv("WEBTABINAL_INTEGRATION_PATH", "/tmp/wt-integration.zsh")
@@ -39,6 +39,7 @@ func TestShellEnvDropsInheritedWebTabinalAndStaleTabghosttyVars(t *testing.T) {
 	t.Setenv("TABGHOSTTY_INJECTION", "1")
 	t.Setenv("TABGHOSTTY_ZSHRC_LOADED", "1")
 	t.Setenv("TABGHOSTTY_BASHRC_LOADED", "1")
+	t.Setenv("TABGHOSTTY_INSTALL_DIR", "/tmp/apps")
 
 	env := shellEnv("new-session-id", osc.PaletteFor("dark"))
 
@@ -50,6 +51,7 @@ func TestShellEnvDropsInheritedWebTabinalAndStaleTabghosttyVars(t *testing.T) {
 		"TABGHOSTTY_INJECTION",
 		"TABGHOSTTY_ZSHRC_LOADED",
 		"TABGHOSTTY_BASHRC_LOADED",
+		"TABGHOSTTY_INSTALL_DIR",
 	} {
 		if got, ok := envValue(env, key); ok {
 			t.Fatalf("%s = %q, want it dropped", key, got)

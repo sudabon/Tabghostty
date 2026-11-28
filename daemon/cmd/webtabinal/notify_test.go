@@ -5,6 +5,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"testing"
 )
@@ -199,5 +200,64 @@ func TestNotifyWithoutSessionSkipsTheRequest(t *testing.T) {
 		notifyOptions{Title: "Agent", Body: "Turn complete"})
 	if called {
 		t.Fatal("a sessionless report must not reach the daemon")
+	}
+}
+
+func TestSessionFromEnvReadsTabghosttySessionID(t *testing.T) {
+	t.Setenv("TABGHOSTTY_SESSION_ID", "  tg-session-1  ")
+	t.Setenv("WEBTABINAL_SESSION_ID", "")
+
+	got := sessionFromEnv(os.Getenv)
+	if got != "tg-session-1" {
+		t.Fatalf("sessionFromEnv = %q, want %q", got, "tg-session-1")
+	}
+	opts, err := parseNotifyArgs(nil, got)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if opts.SessionID != "tg-session-1" {
+		t.Fatalf("opts.SessionID = %q, want %q", opts.SessionID, "tg-session-1")
+	}
+}
+
+func TestSessionFromEnvIgnoresWebtabinalSessionID(t *testing.T) {
+	t.Setenv("TABGHOSTTY_SESSION_ID", "")
+	t.Setenv("WEBTABINAL_SESSION_ID", "wt-session-1")
+
+	if got := sessionFromEnv(os.Getenv); got != "" {
+		t.Fatalf("sessionFromEnv = %q, want empty when only WEBTABINAL_SESSION_ID is set", got)
+	}
+}
+
+// When webtabinal serve is launched inside a Tabghostty tab, webtabinal does
+// not strip TABGHOSTTY_*, so its sessions inherit the parent tab's
+// TABGHOSTTY_SESSION_ID alongside their own WEBTABINAL_SESSION_ID. Because
+// Tabghostty strips WEBTABINAL_* from its own sessions, seeing
+// WEBTABINAL_SESSION_ID reliably identifies a webtabinal session and prevents
+// misrouting notifications to the parent Tabghostty tab unless --session is
+// passed explicitly.
+func TestSessionFromEnvSuppressesInheritedTabghosttyInsideWebtabinal(t *testing.T) {
+	t.Setenv("TABGHOSTTY_SESSION_ID", "tg-parent")
+	t.Setenv("WEBTABINAL_SESSION_ID", "wt-child")
+
+	envSession := sessionFromEnv(os.Getenv)
+	if envSession != "" {
+		t.Fatalf("sessionFromEnv = %q, want empty when WEBTABINAL_SESSION_ID is set", envSession)
+	}
+
+	opts, err := parseNotifyArgs(nil, envSession)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if opts.SessionID != "" {
+		t.Fatalf("opts.SessionID = %q, want empty without explicit --session", opts.SessionID)
+	}
+
+	explicit, err := parseNotifyArgs([]string{"--session", "tg-explicit"}, envSession)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if explicit.SessionID != "tg-explicit" {
+		t.Fatalf("explicit.SessionID = %q, want %q", explicit.SessionID, "tg-explicit")
 	}
 }

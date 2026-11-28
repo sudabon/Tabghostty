@@ -91,7 +91,7 @@ The bundled daemon SHALL operate in its own runtime namespace, completely separa
 - Auth cookie name: `tabghostty_token`.
 - LaunchAgent label: `com.tabghostty.daemon`.
 - HTTP security headers on every response SHALL include `X-Tabghostty-Daemon: 1`, and the daemon's own loopback listening check SHALL require that header so a webtabinal daemon on the same port is not mistaken for a running Tabghostty daemon.
-- Session environment variable: `TABGHOSTTY_SESSION_ID` (and `TABGHOSTTY_*` variables for shell integration), used by `tabghostty-daemon notify` and shell integration guards. When spawning a session shell, the daemon SHALL strip inherited `WEBTABINAL_*` variables and stale `TABGHOSTTY_*` integration variables from the parent environment so sessions launched under Tabghostty never route hooks or integration to webtabinal.
+- Session environment variable: `TABGHOSTTY_SESSION_ID` (and `TABGHOSTTY_*` variables for shell integration), used by `tabghostty-daemon notify` and shell integration guards. When spawning a session shell, the daemon SHALL strip all inherited `WEBTABINAL_*` and `TABGHOSTTY_*` variables from the parent environment before setting the new session's `TABGHOSTTY_*` variables, so sessions launched under Tabghostty never route hooks or integration to webtabinal or to a parent Tabghostty session.
 
 #### Scenario: Concurrent operation with webtabinal
 

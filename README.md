@@ -86,10 +86,12 @@ Tabghostty と webtabinal（ブラウザ版 / WebTabinal.app）は、以下の�
 | LaunchAgent ラベル | `com.tabghostty.daemon` | `com.webtabinal.app` |
 | セッション環境変数 | `TABGHOSTTY_SESSION_ID` | `WEBTABINAL_SESSION_ID` |
 
-- **プローブの相互識別**: Tabghostty のデーモンは `X-Tabghostty-Daemon: 1` ヘッダーを返します。誤って同じポートを設定しても、webtabinal デーモンへ誤接続しません。
-- **既存設定の流用（任意）**: 既存の `~/Library/Application Support/WebTabinal/config.json` からの自動移行は行いません。設定を引き継ぎたい場合は、手動で `~/Library/Application Support/Tabghostty/config.json` へコピーし、`port` を `8643` に変更（または削除）して、`auth_token` を削除してから起動してください。
+- **プローブの識別**: Tabghostty のデーモンは `X-Tabghostty-Daemon: 1` ヘッダーを返します。Tabghostty 側はこのヘッダーで自分のデーモンを見分けるため、誤って同じポートを設定しても webtabinal デーモンへは誤接続しません（片方向の識別であり、webtabinal 側は Tabghostty デーモンを区別しません）。
+- **既存設定の流用（任意）**: 既存の `~/Library/Application Support/WebTabinal/config.json` からの自動移行は行いません。設定を引き継ぎたい場合は、先に Tabghostty のデーモンを止めた状態で（動いていれば `pkill -f 'tabghostty-daemon serve'`）、手動で `~/Library/Application Support/Tabghostty/config.json` へコピーし、`port` を `8643` に変更（または削除）して、`auth_token` を削除してから起動してください（デーモンは起動時にだけ `config.json` を読むため、稼働中にコピーしても反映されず、次の設定変更で上書きされます）。
 - **通知の許可**: バンドル ID が異なるため、macOS の通知の許可は別管理になります。設定（Command-,）の「通知」で「通知を許可」を押してください。
-- **旧版 Tabghostty からの更新**: 以前の Tabghostty が起動していた旧 `webtabinal-daemon` は自動停止しません。webtabinal を併用しない場合だけ、必要に応じて手動で停止してください。
+- **旧版 Tabghostty からの更新（非互換な変更）**: webtabinal 共有時代（旧 `webtabinal-daemon` / ポート `8642`）の Tabghostty から更新する場合、初回起動時は従来のセッションにはつながらず、新しい `tabghostty-daemon`（ポート `8643`）が空の状態で起動します。旧 `webtabinal-daemon` は自動停止せず `8642` で残るため、webtabinal を併用しない場合だけ必要に応じて手動で停止してください。
+  - **引き継がれないもの**: 旧タブのセッション、`~/Library/Application Support/WebTabinal/restore.json` の復元情報、`WebTabinal/config.json` の設定（設定のみ上記手順で手動流用できます）。
+  - **エージェント通知フックの破壊的変更**: 既存の `webtabinal notify` フックは Tabghostty のセッションではエラーを出さずに無視され、通知が届かなくなります。下の「エージェント通知フックの設定」の手順で `tabghostty-daemon notify` を追加してください。
 
 ### エージェント通知フックの設定（webtabinal との併記）
 
@@ -101,7 +103,7 @@ Claude Code や cursor-agent のターン完了を Tabghostty に通知するに
 /Applications/Tabghostty.app/Contents/MacOS/tabghostty-daemon hooks print codex
 ```
 
-- `tabghostty-daemon notify` は `TABGHOSTTY_SESSION_ID` だけを参照し、未設定の環境（webtabinal や他のターミナルなど）では終了コード `0` で何もせず終了します。
+- `tabghostty-daemon notify` は `TABGHOSTTY_SESSION_ID` を参照し、未設定の環境（他のターミナルなど）では終了コード `0` で何もせず終了します。また、`--session` を指定していないときに `WEBTABINAL_SESSION_ID` が設定されている場合（Tabghostty のタブから `webtabinal serve` を起動した入れ子環境など）も、親タブから引き継がれた `TABGHOSTTY_SESSION_ID` を無視して終了コード `0` で終了します。
 - Tabghostty はシェル起動時に親環境から継承した `WEBTABINAL_*` 変数を取り除くため、webtabinal 上から Tabghostty を起動しても環境変数が混線しません。
 - したがって、`~/.claude/settings.json` や `~/.cursor/hooks.json` のフック配列に `webtabinal notify` と `/Applications/Tabghostty.app/Contents/MacOS/tabghostty-daemon notify` の両方を並記しておけば、どちらのアプリで動かしたときも実行元のアプリだけに通知が届きます。
 
@@ -191,7 +193,7 @@ Sixel と iTerm2 inline image（OSC 1337 File）は、libghostty-vt が対応し
 ## 既知の制約
 
 - **replay の境界**: タブを開いたときと再接続したときは、デーモンのリングバッファ（既定 5 MiB）の出力を流し直して画面を作ります。リングバッファは区切りを考えずに古いバイトを捨てるので、最初の行が崩れることがあります。また、リングバッファより前に設定された状態（alternate screen、モード、タイトルなど）は再現されません。検討の結果は [docs/adr/0001-snapshot-replay.md](docs/adr/0001-snapshot-replay.md) にあります。
-- **設定の反映のタイミング**: `config.json` を外部から編集した内容は、Tabghostty が前面に来たとき、設定画面を開いたとき、再接続したときに読み直して反映します。裏にあるあいだは反映されません。起動シェルの変更は、新しく開くタブから使われます。
+- **設定の反映のタイミング**: デーモンは `config.json` を起動時にだけ読み込みます。ファイルを直接編集するときは、先に `pkill -f 'tabghostty-daemon serve'` でデーモンを止めてから編集し、Tabghostty を起動し直してください（稼働中に編集しても反映されず、設定画面からの変更時にメモリ上の値で上書きされます）。起動シェルの変更は、新しく開くタブから使われます。
 - **ブラウザアクセス**: `tabghostty-daemon` はネイティブアプリ専用のため、`http://127.0.0.1:8643/` へブラウザからアクセスした場合はネイティブアプリ利用の案内ページのみを返します。
 - **配布**: ローカルでビルドし、ad-hoc で署名して使う前提です。署名済みの配布物はありません。
 

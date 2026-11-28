@@ -46,7 +46,7 @@ func main() {
 		}
 		os.Exit(runStateSnapshot(os.Stdout, os.Stderr, cfg, nil, opts))
 	case "notify":
-		opts, err := parseNotifyArgs(os.Args[2:], os.Getenv(sessionEnvVar))
+		opts, err := parseNotifyArgs(os.Args[2:], sessionFromEnv(os.Getenv))
 		if err != nil {
 			// Exit 1, never 2: a stop hook exiting 2 blocks the agent's turn,
 			// and a mistyped flag must not wedge an agent.

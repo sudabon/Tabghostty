@@ -396,9 +396,12 @@ func shellEnv(id string, p osc.Palette) []string {
 }
 
 // dropForeignShellHooks removes shell-integration hooks inherited from the
-// terminal that started the daemon, including any WEBTABINAL_* or stale
-// TABGHOSTTY_* variables so nested or cross-app launches never route hooks or
-// shell integration to the wrong app. PROMPT_COMMAND is not normally exported,
+// terminal that started the daemon, stripping all WEBTABINAL_* and TABGHOSTTY_*
+// variables (the current session's TABGHOSTTY_* variables are re-added
+// afterward) so nested or cross-app launches never route hooks or shell
+// integration to the wrong app. Non-integration TABGHOSTTY_* variables (such as
+// TABGHOSTTY_INSTALL_DIR) are also stripped from session shells. PROMPT_COMMAND
+// is not normally exported,
 // so an environment entry means some other terminal's integration exported it;
 // the function it names is never defined inside a Tabghostty session, and our
 // bash integration would faithfully invoke it on every prompt. A PROMPT_COMMAND
