@@ -15,7 +15,7 @@ func testManager(t *testing.T) *Manager {
 	t.Helper()
 	home := t.TempDir()
 	t.Setenv("HOME", home)
-	configDir := filepath.Join(home, "Library", "Application Support", "WebTabinal")
+	configDir := filepath.Join(home, "Library", "Application Support", "Tabghostty")
 	if err := os.MkdirAll(configDir, 0o755); err != nil {
 		t.Fatal(err)
 	}

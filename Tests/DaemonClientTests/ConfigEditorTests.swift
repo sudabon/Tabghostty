@@ -19,7 +19,7 @@ import Testing
             guard request.method == "PATCH", request.path == "/api/config" else { return .text(404, "Not Found", "") }
             // デーモンは変更後の設定全体を返す。
             var response = Self.json(request.body) ?? [:]
-            response["port"] = 8642
+            response["port"] = 8643
             let data = try! JSONSerialization.data(withJSONObject: response)
             return .json(200, String(decoding: data, as: UTF8.self))
         }

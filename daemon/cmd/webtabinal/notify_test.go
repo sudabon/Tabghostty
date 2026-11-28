@@ -38,7 +38,7 @@ func TestParseNotifyArgsFallsBackToEnvironment(t *testing.T) {
 	}
 }
 
-// A hook may fire outside a WebTabinal session. That is not a usage error; the
+// A hook may fire outside a Tabghostty session. That is not a usage error; the
 // command simply has nothing to report.
 func TestParseNotifyArgsWithoutAnySessionIsNotAnError(t *testing.T) {
 	opts, err := parseNotifyArgs(nil, "")

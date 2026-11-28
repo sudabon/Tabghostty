@@ -16,7 +16,7 @@ var distEmbed embed.FS
 //go:embed all:placeholder
 var placeholderEmbed embed.FS
 
-const placeholderMarker = "Frontend not built"
+const placeholderMarker = "Tabghostty daemon is for the native Tabghostty app."
 
 // IsPlaceholder reports whether dist still lacks a built frontend.
 func IsPlaceholder() bool {

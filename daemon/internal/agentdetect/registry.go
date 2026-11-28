@@ -53,7 +53,7 @@ type LoadOptions struct {
 	Logger       *log.Logger
 }
 
-// DefaultManifestDir is ~/Library/Application Support/WebTabinal/manifests.
+// DefaultManifestDir is ~/Library/Application Support/Tabghostty/manifests.
 func DefaultManifestDir() (string, error) {
 	return paths.ManifestsDir()
 }

@@ -26,7 +26,7 @@ func daemonClientFromConfig(cfg *config.Store, client *http.Client, timeout time
 	if client == nil {
 		client = &http.Client{Timeout: timeout}
 	}
-	port := 8642
+	port := config.Defaults().Port
 	token := ""
 	if cfg != nil {
 		port = cfg.Get().Port

@@ -286,7 +286,7 @@ func TestLoopbackListening(t *testing.T) {
 	httpSrv.Config.Handler = srv.Handler()
 	httpSrv.Start()
 	if !LoopbackListening(port) {
-		t.Fatal("expected WebTabinal server to report true")
+		t.Fatal("expected Tabghostty server to report true")
 	}
 	httpSrv.Close()
 	deadline := time.Now().Add(2 * time.Second)
@@ -311,6 +311,27 @@ func TestLoopbackListeningRejectsUnrelatedHTTPServer(t *testing.T) {
 	}
 	if LoopbackListening(port) {
 		t.Fatal("expected unrelated HTTP server to report false")
+	}
+}
+
+func TestLoopbackListeningRejectsUnauthorizedWithoutTabghosttyHeader(t *testing.T) {
+	httpSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("X-Frame-Options", "DENY")
+		w.Header().Set("X-Content-Type-Options", "nosniff")
+		w.Header().Set("Content-Security-Policy", contentSecurityPolicy)
+		http.Error(w, "unauthorized", http.StatusUnauthorized)
+	}))
+	defer httpSrv.Close()
+	u, err := url.Parse(httpSrv.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	port, err := strconv.Atoi(u.Port())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if LoopbackListening(port) {
+		t.Fatal("expected 401 server without X-Tabghostty-Daemon header (e.g. webtabinal) to report false")
 	}
 }
 
@@ -348,7 +369,7 @@ func TestLoopbackListeningPlainTCPOnly(t *testing.T) {
 	}
 	port := listener.Addr().(*net.TCPAddr).Port
 	if LoopbackListening(port) {
-		t.Fatal("expected plain TCP listener without WebTabinal HTTP to report false")
+		t.Fatal("expected plain TCP listener without Tabghostty HTTP to report false")
 	}
 	if err := listener.Close(); err != nil {
 		t.Fatal(err)
@@ -413,8 +434,8 @@ func TestSecurityUsesPortBoundAtServerCreation(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	req := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:8642/", nil)
-	req.Host = "127.0.0.1:8642"
+	req := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:8643/", nil)
+	req.Host = "127.0.0.1:8643"
 	rec := httptest.NewRecorder()
 	srv.Handler().ServeHTTP(rec, req)
 
@@ -470,8 +491,8 @@ func TestBroadcastNotifySkipsEmpty(t *testing.T) {
 func TestSecurityHeadersAreSet(t *testing.T) {
 	store := testConfigStore(t)
 	srv := New(store, log.New(io.Discard, "", 0), nil, nil)
-	req := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:8642/", nil)
-	req.Host = "127.0.0.1:8642"
+	req := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:8643/", nil)
+	req.Host = "127.0.0.1:8643"
 	rec := httptest.NewRecorder()
 
 	srv.Handler().ServeHTTP(rec, req)
@@ -480,6 +501,7 @@ func TestSecurityHeadersAreSet(t *testing.T) {
 		"X-Frame-Options":         "DENY",
 		"X-Content-Type-Options":  "nosniff",
 		"Content-Security-Policy": "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; frame-ancestors 'none'; style-src 'self' 'unsafe-inline'",
+		"X-Tabghostty-Daemon":     "1",
 	}
 	for name, want := range headers {
 		if got := rec.Header().Get(name); got != want {

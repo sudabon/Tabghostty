@@ -98,7 +98,7 @@ type Config struct {
 
 func Defaults() Config {
 	return Config{
-		Port:            8642,
+		Port:            8643,
 		Shell:           "/bin/zsh",
 		ScrollbackLines: 10000,
 		RingBufferBytes: 5 * 1024 * 1024,

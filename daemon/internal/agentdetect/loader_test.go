@@ -227,12 +227,12 @@ func TestGenericBlockedRejected(t *testing.T) {
 }
 
 func TestDefaultManifestDir(t *testing.T) {
-	t.Setenv("HOME", "/tmp/webtabinal-home")
+	t.Setenv("HOME", "/tmp/tabghostty-home")
 	dir, err := DefaultManifestDir()
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.HasSuffix(dir, filepath.Join("Application Support", "WebTabinal", "manifests")) {
+	if !strings.HasSuffix(dir, filepath.Join("Application Support", "Tabghostty", "manifests")) {
 		t.Fatalf("dir = %q", dir)
 	}
 }

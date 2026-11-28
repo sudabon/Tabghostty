@@ -18,7 +18,7 @@ func envValue(env []string, key string) (string, bool) {
 }
 
 // A terminal emulator whose shell integration exports PROMPT_COMMAND would
-// otherwise hand WebTabinal sessions a hook whose defining function is never
+// otherwise hand Tabghostty sessions a hook whose defining function is never
 // sourced, producing `command not found` on every prompt.
 func TestShellEnvDropsInheritedPromptCommand(t *testing.T) {
 	t.Setenv("PROMPT_COMMAND", "_cmux_prompt_command")
@@ -30,21 +30,51 @@ func TestShellEnvDropsInheritedPromptCommand(t *testing.T) {
 	}
 }
 
+func TestShellEnvDropsInheritedWebTabinalAndStaleTabghosttyVars(t *testing.T) {
+	t.Setenv("WEBTABINAL_SESSION_ID", "wt-1")
+	t.Setenv("WEBTABINAL_INJECTION", "1")
+	t.Setenv("WEBTABINAL_INTEGRATION_PATH", "/tmp/wt-integration.zsh")
+	t.Setenv("TABGHOSTTY_SESSION_ID", "old-session")
+	t.Setenv("TABGHOSTTY_INTEGRATION_LOADED", "1")
+	t.Setenv("TABGHOSTTY_INJECTION", "1")
+	t.Setenv("TABGHOSTTY_ZSHRC_LOADED", "1")
+	t.Setenv("TABGHOSTTY_BASHRC_LOADED", "1")
+
+	env := shellEnv("new-session-id", osc.PaletteFor("dark"))
+
+	for _, key := range []string{
+		"WEBTABINAL_SESSION_ID",
+		"WEBTABINAL_INJECTION",
+		"WEBTABINAL_INTEGRATION_PATH",
+		"TABGHOSTTY_INTEGRATION_LOADED",
+		"TABGHOSTTY_INJECTION",
+		"TABGHOSTTY_ZSHRC_LOADED",
+		"TABGHOSTTY_BASHRC_LOADED",
+	} {
+		if got, ok := envValue(env, key); ok {
+			t.Fatalf("%s = %q, want it dropped", key, got)
+		}
+	}
+	if got, ok := envValue(env, "TABGHOSTTY_SESSION_ID"); !ok || got != "new-session-id" {
+		t.Fatalf("TABGHOSTTY_SESSION_ID = %q (present=%v), want %q", got, ok, "new-session-id")
+	}
+}
+
 func TestShellEnvPreservesUnrelatedEnvironment(t *testing.T) {
 	t.Setenv("PROMPT_COMMAND", "_cmux_prompt_command")
-	t.Setenv("WEBTABINAL_SHELLENV_PROBE", "keep-me")
+	t.Setenv("SHELLENV_PROBE", "keep-me")
 	t.Setenv("PATH", "/usr/bin:/bin")
 
 	env := shellEnv("session-id", osc.PaletteFor("dark"))
 
-	if got, ok := envValue(env, "WEBTABINAL_SHELLENV_PROBE"); !ok || got != "keep-me" {
+	if got, ok := envValue(env, "SHELLENV_PROBE"); !ok || got != "keep-me" {
 		t.Fatalf("unrelated variable = %q (present=%v), want %q", got, ok, "keep-me")
 	}
 	if got, ok := envValue(env, "PATH"); !ok || got != "/usr/bin:/bin" {
 		t.Fatalf("PATH = %q (present=%v), want it preserved", got, ok)
 	}
-	if got, ok := envValue(env, "WEBTABINAL_SESSION_ID"); !ok || got != "session-id" {
-		t.Fatalf("WEBTABINAL_SESSION_ID = %q (present=%v), want %q", got, ok, "session-id")
+	if got, ok := envValue(env, "TABGHOSTTY_SESSION_ID"); !ok || got != "session-id" {
+		t.Fatalf("TABGHOSTTY_SESSION_ID = %q (present=%v), want %q", got, ok, "session-id")
 	}
 	if got, ok := envValue(env, "TERM"); !ok || got != "xterm-256color" {
 		t.Fatalf("TERM = %q (present=%v), want xterm-256color", got, ok)

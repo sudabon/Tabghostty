@@ -149,9 +149,6 @@ func runServe() error {
 	defer recorder.Stop()
 
 	hub := server.NewHub(mgr, cfg, logger)
-	if static.IsPlaceholder() {
-		logger.Printf("warning: embedded frontend is a placeholder; run `make build` (not `go run` / `go build` alone) before serve")
-	}
 	srv := server.New(cfg, logger, hub, static.Handler())
 	if dir, err := paths.ImagesDir(); err != nil {
 		logger.Printf("warning: pasted images disabled: %v", err)

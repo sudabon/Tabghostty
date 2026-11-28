@@ -68,7 +68,7 @@ final class ConnectingView: NSView {
         spinner.style = .spinning
         spinner.controlSize = .small
         spinner.startAnimation(nil)
-        let label = NSTextField(labelWithString: "Connecting to the webtabinal daemon…")
+        let label = NSTextField(labelWithString: "Connecting to the Tabghostty daemon…")
         label.textColor = .secondaryLabelColor
         let stack = NSStackView(views: [spinner, label])
         stack.orientation = .horizontal
@@ -174,7 +174,7 @@ enum ConnectionLostReason: Equatable, Sendable {
     case rejected(status: Int)
 
     /// 切れている間のプローブの結果から決める。応答を読み切れないもの（`unverified`）は、忙しいデーモンかもしれないので再接続を待つ。
-    init(probe: WebTabinalProbeResult, port: Int) {
+    init(probe: TabghosttyProbeResult, port: Int) {
         switch probe {
         case .daemon, .unverified: self = .reconnecting
         case .notListening: self = .daemonStopped
@@ -185,13 +185,13 @@ enum ConnectionLostReason: Equatable, Sendable {
     fileprivate var message: String {
         switch self {
         case .reconnecting:
-            "Disconnected from the webtabinal daemon. Reconnecting…"
+            "Disconnected from the Tabghostty daemon. Reconnecting…"
         case .daemonStopped:
-            "The webtabinal daemon is not running. Typing does not reach the terminal."
+            "The Tabghostty daemon is not running. Typing does not reach the terminal."
         case .portInUse(let port):
-            "Another program is using port \(port), so Tabghostty cannot reach the webtabinal daemon."
+            "Another program is using port \(port), so Tabghostty cannot reach the Tabghostty daemon."
         case .rejected(let status):
-            "The webtabinal daemon rejected Tabghostty's token (HTTP \(status)). config.json may have changed."
+            "The Tabghostty daemon rejected Tabghostty's token (HTTP \(status)). config.json may have changed."
         }
     }
 

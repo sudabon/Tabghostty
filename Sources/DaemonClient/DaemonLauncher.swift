@@ -17,22 +17,22 @@ public enum DaemonLaunchError: Error, Equatable, LocalizedError {
     public var errorDescription: String? {
         switch self {
         case .portInUseByAnotherProcess(let port):
-            return "Port \(port) is in use by a process that is not a compatible webtabinal daemon (another program, or an older daemon). Stop it, or change port in config.json."
+            return "Port \(port) is in use by a process that is not a compatible Tabghostty daemon (another program, or an older daemon). Stop it, or change port in config.json."
         case .portNotResponding(let port):
-            return "Something is listening on port \(port) but did not answer in time. If it is the webtabinal daemon, it may be busy; try again."
+            return "Something is listening on port \(port) but did not answer in time. If it is the Tabghostty daemon, it may be busy; try again."
         case .executableNotFound(let path):
-            return "The bundled webtabinal daemon was not found at \(path). Set TABGHOSTTY_DAEMON_PATH to the daemon binary when running outside the app bundle."
+            return "The bundled Tabghostty daemon was not found at \(path). Set TABGHOSTTY_DAEMON_PATH to the daemon binary when running outside the app bundle."
         case .spawnFailed(let reason):
-            return "Failed to start the webtabinal daemon: \(reason)"
+            return "Failed to start the Tabghostty daemon: \(reason)"
         case .timedOut(let port, let seconds, let logPath):
-            return "The webtabinal daemon did not start listening on port \(port) within \(seconds) seconds. Check the log: \(logPath)"
+            return "The Tabghostty daemon did not start listening on port \(port) within \(seconds) seconds. Check the log: \(logPath)"
         }
     }
 }
 
 /// デーモンが動いているかを確かめ、止まっていれば同梱のデーモンを起動して待つ（spec: daemon-connection「Detect or start the daemon」）。
 public struct DaemonLauncher: Sendable {
-    public typealias Probe = @Sendable (Int) -> WebTabinalProbeResult
+    public typealias Probe = @Sendable (Int) -> TabghosttyProbeResult
     public typealias Spawn = @Sendable (_ executable: String, _ arguments: [String], _ logPath: String) throws -> Void
     public typealias Sleep = @Sendable (Duration) async throws -> Void
 
@@ -51,7 +51,7 @@ public struct DaemonLauncher: Sendable {
         port: Int,
         executablePath: String = DaemonLauncher.defaultExecutablePath(),
         logPath: String = DaemonPaths.daemonStdioLog.path,
-        probe: @escaping Probe = { probeWebTabinal(port: $0) },
+        probe: @escaping Probe = { probeTabghostty(port: $0) },
         spawn: @escaping Spawn = { executable, arguments, logPath in
             try spawnDetachedProcess(executablePath: executable, arguments: arguments, logPath: logPath)
         },
@@ -66,7 +66,7 @@ public struct DaemonLauncher: Sendable {
     }
 
     /// デーモンの実行ファイルの場所。`TABGHOSTTY_DAEMON_PATH` があればそれを使い、
-    /// 無ければ `.app` の `Contents/MacOS/webtabinal-daemon`（実行ファイルと同じディレクトリ）を探す。
+    /// 無ければ `.app` の `Contents/MacOS/tabghostty-daemon`（実行ファイルと同じディレクトリ）を探す。
     public static func defaultExecutablePath(
         environment: [String: String] = ProcessInfo.processInfo.environment,
         bundle: Bundle = .main
@@ -74,12 +74,12 @@ public struct DaemonLauncher: Sendable {
         if let override = environment["TABGHOSTTY_DAEMON_PATH"], !override.isEmpty {
             return override
         }
-        if let url = bundle.url(forAuxiliaryExecutable: "webtabinal-daemon") {
+        if let url = bundle.url(forAuxiliaryExecutable: "tabghostty-daemon") {
             return url.path
         }
         let executableDirectory = bundle.executableURL?.deletingLastPathComponent()
             ?? bundle.bundleURL.appendingPathComponent("Contents/MacOS")
-        return executableDirectory.appendingPathComponent("webtabinal-daemon").path
+        return executableDirectory.appendingPathComponent("tabghostty-daemon").path
     }
 
     /// デーモンが待ち受けている状態にする。すでに動いていれば何もしない。
@@ -123,7 +123,7 @@ public struct DaemonLauncher: Sendable {
 
         // 0.15 秒間隔で最大 15 秒（= 100 回）確かめる。
         let attempts = max(1, Int((timeout / interval).rounded(.up)))
-        var last = WebTabinalProbeResult.notListening
+        var last = TabghosttyProbeResult.notListening
         for _ in 0..<attempts {
             try await sleep(interval)
             last = probe(port)

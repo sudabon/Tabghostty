@@ -11,7 +11,7 @@ import (
 func printHooks(t *testing.T, args []string) (string, string, int) {
 	t.Helper()
 	var out, errBuf strings.Builder
-	code := runHooksPrint(&out, &errBuf, args, "/opt/webtabinal/bin/webtabinal")
+	code := runHooksPrint(&out, &errBuf, args, "/opt/tabghostty/bin/tabghostty-daemon")
 	return out.String(), errBuf.String(), code
 }
 
@@ -38,7 +38,7 @@ func TestHooksPrintClaudeCode(t *testing.T) {
 		t.Fatalf("type = %#v", entry["type"])
 	}
 	command, _ := entry["command"].(string)
-	if !strings.HasPrefix(command, "/opt/webtabinal/bin/webtabinal notify") {
+	if !strings.HasPrefix(command, "/opt/tabghostty/bin/tabghostty-daemon notify") {
 		t.Fatalf("command = %q, want the resolved binary path", command)
 	}
 }
@@ -70,7 +70,7 @@ func TestHooksPrintCursorAgent(t *testing.T) {
 		t.Fatalf("type = %#v", entry["type"])
 	}
 	command, _ := entry["command"].(string)
-	if !strings.HasPrefix(command, "/opt/webtabinal/bin/webtabinal notify") {
+	if !strings.HasPrefix(command, "/opt/tabghostty/bin/tabghostty-daemon notify") {
 		t.Fatalf("command = %q, want the resolved binary path", command)
 	}
 }
@@ -89,7 +89,7 @@ func TestHooksPrintCodexHasNoHook(t *testing.T) {
 		t.Fatalf("missing the tui settings:\n%s", out)
 	}
 	if strings.Contains(out, "notify") {
-		t.Fatalf("codex needs no webtabinal notify hook:\n%s", out)
+		t.Fatalf("codex needs no tabghostty-daemon notify hook:\n%s", out)
 	}
 }
 

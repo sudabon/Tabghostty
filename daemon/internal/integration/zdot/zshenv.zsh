@@ -1,10 +1,10 @@
-# WebTabinal ZDOTDIR proxy: user's .zshenv, then restore our ZDOTDIR.
+# Tabghostty ZDOTDIR proxy: user's .zshenv, then restore our ZDOTDIR.
 if [[ -n "${USER_ZDOTDIR:-}" && -f "$USER_ZDOTDIR/.zshenv" ]]; then
-  WEBTABINAL_ZDOTDIR=$ZDOTDIR
+  TABGHOSTTY_ZDOTDIR=$ZDOTDIR
   ZDOTDIR=$USER_ZDOTDIR
-  if [[ $USER_ZDOTDIR != $WEBTABINAL_ZDOTDIR ]]; then
+  if [[ $USER_ZDOTDIR != $TABGHOSTTY_ZDOTDIR ]]; then
     . "$USER_ZDOTDIR/.zshenv"
   fi
   USER_ZDOTDIR=$ZDOTDIR
-  ZDOTDIR=$WEBTABINAL_ZDOTDIR
+  ZDOTDIR=$TABGHOSTTY_ZDOTDIR
 fi

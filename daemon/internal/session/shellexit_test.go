@@ -8,6 +8,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -198,12 +199,13 @@ func zshIntegrationScript(t *testing.T) string {
 func runShell(t *testing.T, shell, input string) string {
 	t.Helper()
 	cmd := exec.Command(shell, "-i")
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
 	cmd.Stdin = strings.NewReader(input)
-	// Strip WEBTABINAL_* so the test still exercises the guard when it is run
-	// from inside a WebTabinal session.
+	// Strip TABGHOSTTY_* and WEBTABINAL_* so the test still exercises the guard
+	// when it is run from inside a Tabghostty or WebTabinal session.
 	env := []string{"TERM=dumb"}
 	for _, e := range os.Environ() {
-		if !strings.HasPrefix(e, "WEBTABINAL_") && !strings.HasPrefix(e, "TERM=") {
+		if !strings.HasPrefix(e, "TABGHOSTTY_") && !strings.HasPrefix(e, "WEBTABINAL_") && !strings.HasPrefix(e, "TERM=") {
 			env = append(env, e)
 		}
 	}
@@ -219,7 +221,7 @@ func runShell(t *testing.T, shell, input string) string {
 }
 
 // The integration is written to disk for every session, so a shell started
-// outside WebTabinal can source it; the session-id guard must keep it silent.
+// outside Tabghostty can source it; the session-id guard must keep it silent.
 func TestIntegrationScriptEmitsNothingWithoutSessionID(t *testing.T) {
 	for _, tc := range []struct {
 		shell  string
@@ -238,7 +240,7 @@ func TestIntegrationScriptEmitsNothingWithoutSessionID(t *testing.T) {
 			out := runShell(t, tc.shell, ". '"+path+"'\nexit 0\n")
 
 			if strings.Contains(out, "9973") {
-				t.Fatalf("output contained a private OSC without WEBTABINAL_SESSION_ID: %q", out)
+				t.Fatalf("output contained a private OSC without TABGHOSTTY_SESSION_ID: %q", out)
 			}
 		})
 	}

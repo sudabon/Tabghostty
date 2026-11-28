@@ -90,7 +90,7 @@ func runStateSnapshotClient(wOut, wErr io.Writer, c daemonClient, opts snapshotO
 	defer cancel()
 	body, status, err := c.fetch(ctx, opts)
 	if err != nil {
-		fmt.Fprintf(wErr, "cannot reach WebTabinal daemon at %s: %v\n", c.baseURL, err)
+		fmt.Fprintf(wErr, "cannot reach Tabghostty daemon at %s: %v\n", c.baseURL, err)
 		fmt.Fprintf(wErr, "start the daemon first (this command does not start it).\n")
 		return 1
 	}
@@ -99,7 +99,7 @@ func runStateSnapshotClient(wOut, wErr io.Writer, c daemonClient, opts snapshotO
 		if opts.JSON {
 			out := bytes.TrimSpace(body)
 			if !json.Valid(out) {
-				fmt.Fprintf(wErr, "daemon returned invalid JSON (rebuild and restart webtabinal if this binary is newer than the running daemon)\n")
+				fmt.Fprintf(wErr, "daemon returned invalid JSON (rebuild and restart tabghostty-daemon if this binary is newer than the running daemon)\n")
 				return 1
 			}
 			fmt.Fprintf(wOut, "%s\n", out)

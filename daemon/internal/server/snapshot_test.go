@@ -34,7 +34,7 @@ func (l *bytesLogger) String() string              { return l.b.String() }
 func snapshotRequest(t *testing.T, srv *Server, method, path string, token string, host, origin string) *httptest.ResponseRecorder {
 	t.Helper()
 	if host == "" {
-		host = "127.0.0.1:8642"
+		host = "127.0.0.1:8643"
 	}
 	req := httptest.NewRequest(method, "http://"+host+path, nil)
 	req.Host = host

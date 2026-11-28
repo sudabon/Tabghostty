@@ -56,8 +56,8 @@ install-app: デーモンとセッションは止めていません。Tabghostty
 同梱のデーモンを新しくするには、セッションを閉じてよいときに、次を実行してから Tabghostty を起動し直してください
 （作業中のシェルは失われます。エージェントのタブは、セッションの復元が有効なら戻ります）。
 
-  pkill -f 'webtabinal-daemon serve'
+  pkill -f 'tabghostty-daemon serve'
 
-起動中のデーモンがどのアプリのものかは、\`pgrep -fl 'webtabinal-daemon serve'\` で確かめられます。
+起動中のデーモンがどのアプリのものかは、\`pgrep -fl 'tabghostty-daemon serve'\` で確かめられます（webtabinal のデーモンには影響しません）。
 同梱しているデーモンは、About ${APP_NAME} の「Bundled daemon」で確かめられます。
 EOF

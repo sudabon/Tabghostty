@@ -37,5 +37,5 @@ func Write() error {
 }
 
 func ZshrcSnippet() string {
-	return `[[ -n "$WEBTABINAL_SESSION_ID" ]] && source "$HOME/Library/Application Support/WebTabinal/integration.zsh"`
+	return `[[ -n "$TABGHOSTTY_SESSION_ID" ]] && source "$HOME/Library/Application Support/Tabghostty/integration.zsh"`
 }

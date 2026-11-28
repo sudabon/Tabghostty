@@ -54,8 +54,8 @@ import UniformTypeIdentifiers
     // the support directory space is escaped the way a terminal escapes a dropped path
     @Test func theSupportDirectorySpaceIsEscaped() {
         #expect(
-            ImageAttach.escapeTerminalPath("/Users/me/Library/Application Support/WebTabinal/images/img-1.png")
-                == "/Users/me/Library/Application\\ Support/WebTabinal/images/img-1.png"
+            ImageAttach.escapeTerminalPath("/Users/me/Library/Application Support/Tabghostty/images/img-1.png")
+                == "/Users/me/Library/Application\\ Support/Tabghostty/images/img-1.png"
         )
     }
 

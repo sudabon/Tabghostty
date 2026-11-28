@@ -12,7 +12,7 @@ import (
 	"github.com/sudabon/webtabinal/internal/paths"
 )
 
-const Label = "com.webtabinal.app"
+const Label = "com.tabghostty.daemon"
 
 func PlistPath() (string, error) {
 	home, err := paths.Home()

@@ -9,9 +9,11 @@ public enum ConfigPortError: Error {
     case invalidPort(path: String)
 }
 
-// Must match internal/server/server.go contentSecurityPolicy.
-private let webTabinalContentSecurityPolicy =
+// Must match internal/server/server.go contentSecurityPolicy and daemonHeaderName/daemonHeaderValue.
+private let tabghosttyContentSecurityPolicy =
     "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; frame-ancestors 'none'; style-src 'self' 'unsafe-inline'"
+private let tabghosttyDaemonHeaderName = "x-tabghostty-daemon"
+private let tabghosttyDaemonHeaderValue = "1"
 
 public func configuredPort(from data: Data, path: String, defaultPort: Int) throws -> Int {
     let json: [String: Any]
@@ -45,7 +47,7 @@ public func configuredPort(from data: Data, path: String, defaultPort: Int) thro
     return value
 }
 
-public func isWebTabinalProbeResponse(_ data: Data) -> Bool {
+public func isTabghosttyProbeResponse(_ data: Data) -> Bool {
     guard let response = String(data: data, encoding: .utf8),
           let separator = response.range(of: "\r\n\r\n") else {
         return false
@@ -67,13 +69,14 @@ public func isWebTabinalProbeResponse(_ data: Data) -> Bool {
     }
     return headers["x-frame-options"] == "DENY" &&
         headers["x-content-type-options"] == "nosniff" &&
-        headers["content-security-policy"] == webTabinalContentSecurityPolicy &&
+        headers["content-security-policy"] == tabghosttyContentSecurityPolicy &&
+        headers[tabghosttyDaemonHeaderName] == tabghosttyDaemonHeaderValue &&
         body == "unauthorized\n"
 }
 
 /// `GET /api/config` のプローブの結果。
-public enum WebTabinalProbeResult: Equatable, Sendable {
-    /// webtabinal デーモンが応答した。
+public enum TabghosttyProbeResult: Equatable, Sendable {
+    /// Tabghostty デーモンが応答した。
     case daemon
     /// 何も待ち受けていない（接続できない）。
     case notListening
@@ -83,12 +86,12 @@ public enum WebTabinalProbeResult: Equatable, Sendable {
     case unverified
 }
 
-public func webTabinalListening(port: Int) -> Bool {
-    probeWebTabinal(port: port) == .daemon
+public func tabghosttyListening(port: Int) -> Bool {
+    probeTabghostty(port: port) == .daemon
 }
 
 /// 127.0.0.1:`port` にトークン無しの `GET /api/config` を送り、デーモンの 401 応答シグネチャかどうかを調べる。
-public func probeWebTabinal(port: Int) -> WebTabinalProbeResult {
+public func probeTabghostty(port: Int) -> TabghosttyProbeResult {
     var hints = addrinfo(
         ai_flags: AI_NUMERICHOST,
         ai_family: AF_INET,
@@ -158,7 +161,7 @@ public func probeWebTabinal(port: Int) -> WebTabinalProbeResult {
         if count < 0 { break }
         response.append(contentsOf: buffer.prefix(Int(count)))
     }
-    if isWebTabinalProbeResponse(response) { return .daemon }
+    if isTabghosttyProbeResponse(response) { return .daemon }
     // 応答を最後まで読んだか、ヘッダーまで読めて 401 でなければ、デーモンではない。
     if closed || response.count >= limit { return .foreign }
     if let status = probeStatusCode(response), status != 401 { return .foreign }

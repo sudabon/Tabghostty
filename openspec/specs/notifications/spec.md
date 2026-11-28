@@ -84,8 +84,13 @@ Notifications SHALL be delivered through the macOS user notification system, ide
 
 #### Scenario: CLI turn notification
 
-- **WHEN** an agent's stop hook runs `webtabinal notify --title "Claude Code" --body "Turn complete"` in a background tab
-- **THEN** a notification is shown and clicking it selects that tab
+- **WHEN** an agent's stop hook runs `tabghostty-daemon notify --title "Claude Code" --body "Turn complete"` in a Tabghostty background tab (with `TABGHOSTTY_SESSION_ID` set)
+- **THEN** a notification is shown in Tabghostty and clicking it selects that tab
+
+#### Scenario: Hook isolation from webtabinal
+
+- **WHEN** an agent's stop hook runs `tabghostty-daemon notify` outside a Tabghostty session (for example, inside a webtabinal session where `TABGHOSTTY_SESSION_ID` is unset)
+- **THEN** the command exits with status 0 without sending a notification to Tabghostty
 
 ### Requirement: User-initiated authorization
 

@@ -3,13 +3,14 @@ Libghosttyベースのタブ型ターミナルアプリ
 
 ## 概要
 
-Tabghostty は、[webtabinal](https://github.com/sudabon/webtabinal) のデーモン（Go）につなぐ macOS ネイティブのクライアントです。描画と入力には [libghostty-vt](https://lib.ghostty.org/) を使います。
+Tabghostty は、[libghostty-vt](https://lib.ghostty.org/) を使って描画・入力を行う macOS ネイティブのタブ型ターミナルアプリです。
 
-- PTY、セッション、エージェントの状態の検出、通知の重複排除は、デーモンが担当します。そのため、ブラウザ版の webtabinal と同じセッションを同時に開けます。
-- 設定（`~/Library/Application Support/WebTabinal/config.json`）も、ブラウザ版と共有します。
-- デスクトップアプリとしては、WebTabinal.app（WKWebView 版）を置き換えるものです。移行の手順は「[WebTabinal.app からの移行](#webtabinalapp-からの移行)」にあります。
+- PTY、セッション、エージェントの状態の検出、通知の重複排除は、アプリに同梱した Go デーモン（`tabghostty-daemon`）が担当します。
+- ポート（既定 `8643`）、設定・データ（`~/Library/Application Support/Tabghostty/`）、ログ（`~/Library/Logs/Tabghostty/`）、環境変数（`TABGHOSTTY_SESSION_ID` 等）、LaunchAgent（`com.tabghostty.daemon`）はすべて Tabghostty 専用で、[webtabinal](https://github.com/sudabon/webtabinal) とは完全に独立しています。
+- ビルド・実行ともに、ローカルに `webtabinal` や Node.js / npm は不要です。
+- ブラウザ版の webtabinal や WebTabinal.app と同時に起動して、用途別に使い分けられます（詳細は「[webtabinal との同時運用・使い分け](#webtabinal-との同時運用使い分け)」）。
 
-アプリに同梱するデーモンは、webtabinal から `daemon/` に取り込んだコピーからビルドします。同梱版は、画面モデルに Tabghostty と同じ libghostty-vt を使い、出力をバイナリフレームで送ります。取り込み元と変更点は [daemon/UPSTREAM.md](daemon/UPSTREAM.md) にあります。webtabinal のリポジトリは変更しません。
+アプリに同梱するデーモンは、webtabinal から `daemon/` に取り込んだコピーをもとに Tabghostty 独立動作向けに保守しています。画面モデルに Tabghostty と同じ libghostty-vt を使い、出力をバイナリフレームで送ります。取り込み元と変更点は [daemon/UPSTREAM.md](daemon/UPSTREAM.md) にあります。
 
 実装の方針は [SPEC.md](SPEC.md) に、各フェーズの変更計画は `openspec/changes/` にあります。
 
@@ -21,35 +22,30 @@ Tabghostty は、[webtabinal](https://github.com/sudabon/webtabinal) のデー�
 | Xcode Command Line Tools | Swift 6 でのビルド、アイコンの生成 | Xcode 本体は不要。`xcode-select --install` |
 | [minisign](https://jedisct1.github.io/minisign/) | libghostty-vt の署名の検証（`make deps`） | `brew install minisign` |
 | Go | 同梱するデーモン（`daemon/`）のビルド | `daemon/go.mod` の版（現在 1.26.5）以上 |
-| Node.js / npm と webtabinal のチェックアウト | ブラウザ版の画面を、同梱するデーモンに埋め込む | 任意。無ければ、ブラウザ版の画面はプレースホルダになります（ネイティブ版は動きます） |
 
-Zig は不要です。libghostty-vt は、公式のビルド済み XCFramework を使います（Phase 0 で確認済み）。
+Zig、Node.js / npm、および webtabinal のチェックアウトは不要です。libghostty-vt は、公式のビルド済み XCFramework を使います（Phase 0 で確認済み）。
 
 Homebrew を使う場合の例:
 
 ```bash
 xcode-select --install
-brew install minisign go node
+brew install minisign go
 ```
 
 ## クイックスタート
 
 ```bash
 git clone git@github.com:sudabon/Tabghostty.git
-git clone git@github.com:sudabon/webtabinal.git   # 任意: ブラウザ版の画面を埋め込むとき（Tabghostty と同じ階層に置く）
-(cd webtabinal/web && npm install)                # 任意: 同上
-
 cd Tabghostty
 make deps      # libghostty-vt を取得し、SHA-256 と署名を検証して Vendor/ に置く
 make install   # build/Tabghostty.app を作り、/Applications/Tabghostty.app に置く
 open /Applications/Tabghostty.app
 ```
 
-- 起動したときにデーモンが動いていなければ、同梱のデーモンを `webtabinal-daemon serve` として起動します。すでに動いていれば（WebTabinal.app が起動したものを含む）、それにつなぎます。
+- 起動したときにデーモンが動いていなければ、同梱のデーモンを `tabghostty-daemon serve`（既定ポート `8643`）として起動します。初回起動時に `~/Library/Application Support/Tabghostty/config.json` が自動生成されます。すでに `tabghostty-daemon` が動いていれば、それにつなぎます。
 - 初めて起動したときは、新しいタブが 1 つ開きます。
 - ウィンドウを閉じるとアプリは終了しますが、デーモンとセッションは残ります。もう一度起動すると、同じセッションにつながります。
 - ウィンドウの位置と大きさは、次の起動で戻ります。
-- ブラウザ版は、これまでどおり `http://127.0.0.1:8642` で開けます（同じセッションが見えます）。
 
 ## 更新の手順
 
@@ -66,24 +62,48 @@ open /Applications/Tabghostty.app
 ただし、これだけでは、**動いているデーモンは古いまま**です。同梱のデーモンを新しくするには、セッションを閉じてよいときに、デーモンを止めてから Tabghostty を起動し直します。
 
 ```bash
-pkill -f 'webtabinal-daemon serve'
-lsof -nP -iTCP:8642 -sTCP:LISTEN   # 何も出なければ止まっている
+pkill -f 'tabghostty-daemon serve'
+lsof -nP -iTCP:8643 -sTCP:LISTEN   # 何も出なければ止まっている
 open /Applications/Tabghostty.app  # 新しく同梱したデーモンが起動する
 ```
 
-- **デーモンを止めると、すべてのシェルのセッションが失われます。** エージェント（Claude Code など）のタブは、設定の「一般」で「セッションの復元」が有効なら、デーモンを起動し直したときに戻ります。それ以外のタブは戻りません。
-- 動いているデーモンがどのアプリのものかは、`pgrep -fl 'webtabinal-daemon serve'` で、アプリに同梱したデーモンの出どころは、メニューの「About Tabghostty」の「Bundled daemon」（`tabghostty-<コミット>`）で確かめられます。
-- webtabinal の LaunchAgent（`webtabinal install`）でデーモンを常駐させている場合は、Tabghostty はそのデーモンにつなぎます。同梱のデーモンに切り替えるときは、先に `webtabinal uninstall` で外してください。
+- **デーモンを止めると、Tabghostty 上のすべてのシェルのセッションが失われます。** エージェント（Claude Code など）のタブは、設定の「一般」で「セッションの復元」が有効なら、デーモンを起動し直したときに戻ります。それ以外のタブは戻りません。
+- 上記コマンドは `tabghostty-daemon serve` だけを対象とするため、同時に動いている webtabinal（ポート `8642`）のデーモンには影響しません。
+- 動いているデーモンがどのアプリのものかは、`pgrep -fl 'tabghostty-daemon serve'` で、アプリに同梱したデーモンの出どころは、メニューの「About Tabghostty」の「Bundled daemon」（`tabghostty-<コミット>`）で確かめられます。
+- LaunchAgent（`com.tabghostty.daemon`）で常駐させている場合は、先に `/Applications/Tabghostty.app/Contents/MacOS/tabghostty-daemon uninstall` で外してから切り替えてください。
 
-## WebTabinal.app からの移行
+## webtabinal との同時運用・使い分け
 
-Tabghostty と WebTabinal.app は、同じデーモン、同じ config.json、同じセッションを使います。移行しても、設定とセッションはそのまま引き継がれます。
+Tabghostty と webtabinal（ブラウザ版 / WebTabinal.app）は、以下のリソースが完全に分離されています。同じ macOS マシン上で同時に起動して使い分けられます。
 
-1. 「[クイックスタート](#クイックスタート)」のとおりに、Tabghostty をインストールして起動します。WebTabinal.app が起動したデーモンが動いていれば、Tabghostty はそれにつなぐので、今のタブがそのまま見えます。
-2. **通知の許可を取り直します。** バンドル ID が違う（`com.tabghostty.app`。WebTabinal.app は `com.webtabinal.app`）ので、macOS の通知の許可は別になります。設定（Command-,）の「通知」で「通知を許可」を押してください。自動では求めません。
-3. **ブラウザ版の通知を無効にすることを推奨します。** ブラウザ版と Tabghostty の両方で通知を許可していると、同じイベントで通知が 2 回出ます。ブラウザのサイトの設定で、`http://127.0.0.1:8642` の通知をオフにしてください。
-4. WebTabinal.app を終了し、`/Applications/WebTabinal.app` を削除します。Tabghostty は、青い画面に白いゴーストとタブを描いた専用アイコンで見分けられます。
-5. （任意）セッションを閉じてよいときに、WebTabinal.app のデーモンを止めて、同梱のデーモンに切り替えます（手順は「[更新の手順](#更新の手順)」）。WebTabinal.app のデーモンのままでも Tabghostty は動きますが、同梱のデーモンに切り替えると、エージェントの状態の検出に使う画面が Tabghostty の表示と同じエンジンになり、出力の転送も速くなります。
+| リソース | Tabghostty | webtabinal |
+|---|---|---|
+| 既定ポート | `8643` | `8642` |
+| 設定・データ | `~/Library/Application Support/Tabghostty/` | `~/Library/Application Support/WebTabinal/` |
+| ログ | `~/Library/Logs/Tabghostty/` | `~/Library/Logs/WebTabinal/` |
+| デーモンバイナリ | `tabghostty-daemon` | `webtabinal` / `webtabinal-daemon` |
+| バンドル ID | `com.tabghostty.app` | `com.webtabinal.app` |
+| LaunchAgent ラベル | `com.tabghostty.daemon` | `com.webtabinal.app` |
+| セッション環境変数 | `TABGHOSTTY_SESSION_ID` | `WEBTABINAL_SESSION_ID` |
+
+- **プローブの相互識別**: Tabghostty のデーモンは `X-Tabghostty-Daemon: 1` ヘッダーを返します。誤って同じポートを設定しても、webtabinal デーモンへ誤接続しません。
+- **既存設定の流用（任意）**: 既存の `~/Library/Application Support/WebTabinal/config.json` からの自動移行は行いません。設定を引き継ぎたい場合は、手動で `~/Library/Application Support/Tabghostty/config.json` へコピーし、`port` を `8643` に変更（または削除）して、`auth_token` を削除してから起動してください。
+- **通知の許可**: バンドル ID が異なるため、macOS の通知の許可は別管理になります。設定（Command-,）の「通知」で「通知を許可」を押してください。
+- **旧版 Tabghostty からの更新**: 以前の Tabghostty が起動していた旧 `webtabinal-daemon` は自動停止しません。webtabinal を併用しない場合だけ、必要に応じて手動で停止してください。
+
+### エージェント通知フックの設定（webtabinal との併記）
+
+Claude Code や cursor-agent のターン完了を Tabghostty に通知するには、同梱バイナリの `hooks print` でスニペットを表示し、各エージェントの設定ファイルへ追加します。
+
+```bash
+/Applications/Tabghostty.app/Contents/MacOS/tabghostty-daemon hooks print claude
+/Applications/Tabghostty.app/Contents/MacOS/tabghostty-daemon hooks print cursor-agent
+/Applications/Tabghostty.app/Contents/MacOS/tabghostty-daemon hooks print codex
+```
+
+- `tabghostty-daemon notify` は `TABGHOSTTY_SESSION_ID` だけを参照し、未設定の環境（webtabinal や他のターミナルなど）では終了コード `0` で何もせず終了します。
+- Tabghostty はシェル起動時に親環境から継承した `WEBTABINAL_*` 変数を取り除くため、webtabinal 上から Tabghostty を起動しても環境変数が混線しません。
+- したがって、`~/.claude/settings.json` や `~/.cursor/hooks.json` のフック配列に `webtabinal notify` と `/Applications/Tabghostty.app/Contents/MacOS/tabghostty-daemon notify` の両方を並記しておけば、どちらのアプリで動かしたときも実行元のアプリだけに通知が届きます。
 
 ## 使い方
 
@@ -91,7 +111,7 @@ Tabghostty と WebTabinal.app は、同じデーモン、同じ config.json、�
 
 - 左のサイドバーに、デーモンのすべてのセッションがタブとして並びます。各タブには、場所、コマンド、実行状態、エージェントの状態（`idle` / `working` / `blocked`）が出ます。
 - 「＋ 新規タブ」または Command-N で、ホームディレクトリに新しいタブを開きます。
-- タブはドラッグで並べ替えられます。順序はデーモンに保存され、ブラウザ版と共有されます。
+- タブはドラッグで並べ替えられます。順序はデーモンに保存されます。
 - ダブルクリックで、タブのメモ（30 文字まで）を編集できます。メモは、タブにポインタを 1 秒置くと表示されます。
 - 右クリックのメニューには「複製」「再起動」（終了したタブだけ）「閉じる」「通知」があります。「通知」のチェックを外すと、そのタブの通知だけを止められます。
 - 実行中のタブを閉じるときは、確認を求めます（設定 `confirm_close_running`）。最後のタブを閉じると、アプリは終了します（`quit_when_no_tabs`）。
@@ -134,11 +154,11 @@ Claude Code、Codex、cursor-agent に、画像をファイルのパスとして
 
 - スクリーンショットをコピーして Command-V を押すか、画像ファイルを端末にドロップすると、デーモンに保存して、そのパスをプロンプトに入力します。
 - 対応する形式は PNG、JPEG、GIF、WebP で、1 枚 10 MiB までです。複数の画像は、スペースで区切って入力します。
-- 保存先は `~/Library/Application Support/WebTabinal/images/` です（7 日を過ぎると、デーモンが削除します）。
+- 保存先は `~/Library/Application Support/Tabghostty/images/` です（7 日を過ぎると、デーモンが削除します）。
 
 ### 設定
 
-Command-,（またはサイドバーの「設定」）で設定画面を開きます。「外観」「一般」「通知」「キーボード」の 4 つがあり、変えるとすぐに config.json に保存されます。ブラウザ版の設定画面と同じものを編集します。
+Command-,（またはサイドバーの「設定」）で設定画面を開きます。「外観」「一般」「通知」「キーボード」の 4 つがあり、変えるとすぐに `~/Library/Application Support/Tabghostty/config.json` に保存されます。
 
 ### 通知
 
@@ -148,30 +168,31 @@ Command-,（またはサイドバーの「設定」）で設定画面を開き�
 - 許可は、設定の「通知」の「通知を許可」から求めます。
 - 通知を許可していなくても、未読のドットと Dock のバッジは付きます。
 
-## Web 版との違い
+## webtabinal との違い
 
-| | Tabghostty | ブラウザ版 / WebTabinal.app |
+| | Tabghostty | webtabinal（ブラウザ版 / WebTabinal.app） |
 |---|---|---|
+| 実行形態 | macOS ネイティブ専用（ブラウザ UI は同梱しない） | ブラウザ / PWA / WKWebView |
+| 既定ポート・設定 | `8643` / `~/Library/Application Support/Tabghostty/` | `8642` / `~/Library/Application Support/WebTabinal/` |
 | リンク | Command-クリックで開く（クリックだけでは開かない） | クリックで開く |
 | 検索 | Command-F で、スクロールバックを含めて検索できる | なし |
 | 未読の数 | Dock のアイコンにバッジで出る | インストールした PWA のときだけ、Badging API で出る |
 | 閉じたタブの未読 | 閉じたタブは未読の数から除く | 選ぶまで未読の数に残る（閉じたタブも数える） |
 | 画像の表示 | Kitty Graphics だけ（下の「画像プロトコル」） | kitty、Sixel、iTerm2 IIP |
 | 端末の機能 | kitty keyboard protocol、同期出力（`?2026`）、ピクセル単位のマウス（`?1016`）に対応 | 非対応 |
-| 通知の許可 | Tabghostty で別に取る | ブラウザ / WebTabinal.app ごとに取る |
+| 通知の許可 | Tabghostty（`com.tabghostty.app`）で別に取る | ブラウザ / WebTabinal.app ごとに取る |
 
 ## 画像プロトコル
 
 Tabghostty が表示するインライン画像は、**kitty graphics protocol だけ**です。Retina でも、セルの大きさに合わせた大きさで表示し、テキストと一緒にスクロールします。
 
-Sixel と iTerm2 inline image（OSC 1337 File）は、libghostty-vt が対応していないので、表示しません。受け取っても、画面が崩れたり、文字のくずが残ったりはしません。これらの形式で画像を表示したいときは、ブラウザ版を使ってください（ブラウザ版は kitty、Sixel、IIP のすべてに対応しています）。
+Sixel と iTerm2 inline image（OSC 1337 File）は、libghostty-vt が対応していないので、表示しません。受け取っても、画面が崩れたり、文字のくずが残ったりはしません。これらの形式で画像を表示したいときは、別途 webtabinal を併用してください（webtabinal は kitty、Sixel、IIP のすべてに対応しています）。
 
 ## 既知の制約
 
-- **複数のクライアントの重複応答**: 同じセッションをブラウザ版と Tabghostty で同時に開いていると、端末への問い合わせ（DA や DSR など）に両方が応答します。シェルに余計な文字が入ることがあります。WebTabinal.app のときも同じです。同じタブを両方で同時に操作しないでください。
-- **サイズの取り合い**: PTY の大きさは、セッションごとに 1 つです。最後に大きさを送ったクライアントの値になります。Tabghostty は、タブを選んだときとウィンドウの大きさを変えたときに、自分の大きさを送ります。ブラウザ版で大きさを変えたあとは、Tabghostty の表示が、次に描き直されるまで崩れることがあります。
 - **replay の境界**: タブを開いたときと再接続したときは、デーモンのリングバッファ（既定 5 MiB）の出力を流し直して画面を作ります。リングバッファは区切りを考えずに古いバイトを捨てるので、最初の行が崩れることがあります。また、リングバッファより前に設定された状態（alternate screen、モード、タイトルなど）は再現されません。検討の結果は [docs/adr/0001-snapshot-replay.md](docs/adr/0001-snapshot-replay.md) にあります。
-- **設定の反映のタイミング**: ブラウザ版や config.json で変えた設定は、Tabghostty が前面に来たとき、設定画面を開いたとき、再接続したときに読み直して反映します。裏にあるあいだは反映されません。起動シェルの変更は、新しく開くタブから使われます。
+- **設定の反映のタイミング**: `config.json` を外部から編集した内容は、Tabghostty が前面に来たとき、設定画面を開いたとき、再接続したときに読み直して反映します。裏にあるあいだは反映されません。起動シェルの変更は、新しく開くタブから使われます。
+- **ブラウザアクセス**: `tabghostty-daemon` はネイティブアプリ専用のため、`http://127.0.0.1:8643/` へブラウザからアクセスした場合はネイティブアプリ利用の案内ページのみを返します。
 - **配布**: ローカルでビルドし、ad-hoc で署名して使う前提です。署名済みの配布物はありません。
 
 ## 開発
@@ -179,9 +200,10 @@ Sixel と iTerm2 inline image（OSC 1337 File）は、libghostty-vt が対応し
 ### セットアップとテスト
 
 ```bash
-make deps    # libghostty-vt 1.0.0 を取得し、SHA-256 と minisign 署名を検証して Vendor/ に置く
-make build   # 全ターゲットをビルドする
-make test    # テストを実行する（Swift Testing）
+make deps         # libghostty-vt 1.0.0 を取得し、SHA-256 と minisign 署名を検証して Vendor/ に置く
+make build        # 全ターゲットをビルドする
+make test         # Swift 側のテストを実行する（Swift Testing）
+make daemon-test  # Go デーモンのテスト（純 Go と -race -tags ghostty）を実行する
 ```
 
 - `make deps` は、`scripts/libghostty.lock` に記録したバージョンと SHA-256 で検証します。検証済みのものがすでに置かれていれば、何もしません。
@@ -192,20 +214,18 @@ make test    # テストを実行する（Swift Testing）
 ### アプリを作る（`make app` / `make install`）
 
 ```bash
-make app                                          # daemon/ をビルドして同梱し、build/Tabghostty.app を作る
-WEBTABINAL_DIR=~/src/webtabinal make app          # ブラウザ版の画面をビルドする webtabinal の場所を指定する
-WEBTABINAL_DAEMON=/path/to/webtabinal make app    # ビルド済みのデーモンを同梱する（daemon/ はビルドしない）
+make app                                              # daemon/ をビルドして同梱し、build/Tabghostty.app を作る
+TABGHOSTTY_DAEMON=/path/to/tabghostty-daemon make app # ビルド済みのデーモンを同梱する（daemon/ はビルドしない）
 open build/Tabghostty.app
 
-make install                                      # make app のあと、/Applications/Tabghostty.app に置き換える
-TABGHOSTTY_INSTALL_DIR=~/Applications make install  # 置き換える先を変える
+make install                                          # make app のあと、/Applications/Tabghostty.app に置き換える
+TABGHOSTTY_INSTALL_DIR=~/Applications make install    # 置き換える先を変える
 ```
 
-- `build/Tabghostty.app/Contents/MacOS/webtabinal-daemon` に、`daemon/` のデーモンを同梱します。起動したときにデーモンが動いていなければ、これを `webtabinal-daemon serve` として起動します（アプリを終了してもデーモンは残ります）。ログは `~/Library/Logs/WebTabinal/daemon.stdio.log` に追記されます。
+- `build/Tabghostty.app/Contents/MacOS/tabghostty-daemon` に、`daemon/` のデーモンを同梱します。起動したときにデーモンが動いていなければ、これを `tabghostty-daemon serve` として起動します（アプリを終了してもデーモンは残ります）。ログは `~/Library/Logs/Tabghostty/daemon.stdio.log` に追記されます。
 - デーモンの取得元は、次の順に決まります。
-  - `WEBTABINAL_DAEMON`: ビルド済みのデーモンのパス。指定すると `daemon/` はビルドしません。
-  - 指定が無ければ、`make daemon` で `daemon/` を `ghostty` タグでビルドします（libghostty-vt を静的にリンクします）。
-- ブラウザ版の画面は、`WEBTABINAL_DIR`（既定は `../webtabinal`）の `web/` を `npm run build` して埋め込みます。webtabinal で生成されるのは、gitignore 済みの `web/dist` だけです。チェックアウトが無ければ、警告を出してプレースホルダの画面を埋め込みます（ネイティブ版は動きます）。
+  - `TABGHOSTTY_DAEMON`: ビルド済みのデーモンのパス。指定すると `daemon/` はビルドしません。
+  - 指定が無ければ、`make daemon` で `daemon/` を `ghostty` タグでビルドします（libghostty-vt を静的にリンクします）。ローカルに webtabinal や Node.js は不要です。
 - 同梱したデーモンの出どころは、`Info.plist` の `TabghosttyDaemonRevision` に記録され、About パネルに出ます（`tabghostty-<コミット>`。`daemon/` に未コミットの変更があれば `-dirty`。ビルド済みのデーモンを使ったときは `prebuilt`）。
 - アプリアイコンは、`Resources/icon.svg` から `scripts/generate-icon.swift` で作ります（`Contents/Resources/AppIcon.icns`）。アイコンを変えるときは、この SVG を差し替えます。
 - `make install` は、起動中の Tabghostty（`build/` から起動したものも含む）を終了してから置き換えます。デーモンには触れません。
@@ -219,7 +239,7 @@ TABGHOSTTY_INSTALL_DIR=~/Applications make install  # 置き換える先を変�
 
 ```bash
 make daemon
-TABGHOSTTY_DAEMON_PATH=daemon/bin/webtabinal swift run Tabghostty
+TABGHOSTTY_DAEMON_PATH=daemon/bin/tabghostty-daemon swift run Tabghostty
 ```
 
 ### 環境変数
@@ -230,7 +250,7 @@ TABGHOSTTY_DAEMON_PATH=daemon/bin/webtabinal swift run Tabghostty
 | `TABGHOSTTY_LATENCY_LOG` | `1` | キーを押してから、そのエコーを画面に出すまでの時間をログに出します（50 回ごとに中央値・95 パーセンタイル・最大）。手順は [docs/performance.md](docs/performance.md) |
 | `TABGHOSTTY_DAEMON_PATH` | パス | `swift run` のときに起動するデーモン |
 | `TABGHOSTTY_INSTALL_DIR` | ディレクトリ | `make install` で置き換える先（既定は `/Applications`） |
-| `WEBTABINAL_DIR` / `WEBTABINAL_DAEMON` | パス | `make app` で使う webtabinal のチェックアウト / ビルド済みのデーモン |
+| `TABGHOSTTY_DAEMON` | パス | `make app` で同梱するビルド済みのデーモン |
 | `FIXTURES_SOURCE_DIR` | パス | `make fixtures` の取り込み元（既定は `daemon/`） |
 
 描画のログは `log stream --predicate 'subsystem == "Tabghostty"'` で見られます（category は `render` と `latency`）。
@@ -252,7 +272,7 @@ FIXTURES_SOURCE_DIR=~/src/webtabinal make fixtures  # ほかのチェックア�
 ### 同梱するデーモン（`daemon/`）
 
 ```bash
-make daemon        # daemon/bin/webtabinal を ghostty タグでビルドする
+make daemon        # daemon/bin/tabghostty-daemon を ghostty タグでビルドする
 make daemon-test   # 既定のビルド（純 Go）と、ghostty タグ（-race 付き）でテストする
 ```
 
