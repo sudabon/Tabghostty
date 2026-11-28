@@ -34,9 +34,12 @@ git -C ../webtabinal archive <commit> go.mod go.sum LICENSE cmd internal tests/f
 | `internal/vtscreen/ghostty.go`、`ghostty_test.go` | libghostty-vt 版の画面モデル（`//go:build ghostty`。phase6 design D1） |
 | `internal/vtscreen/open_charm.go` | 既定のビルド（`//go:build !ghostty`）の `Open`、`ModelName`、`LibraryVersion` |
 | `internal/agentdetect/screens_test.go` | `-update-screens`（フィクスチャの最終画面。phase6 design D2） |
+| `internal/agentdetect/manifests/agy.json` | `agy`（Antigravity CLI）用マニフェスト |
+| `internal/agentdetect/agy_test.go` | `agy` の認識・バックグラウンド実行中判定のテスト |
 | `internal/server/ws_binary.go`、`ws_binary_test.go` | バイナリフレーム（phase6 design D3） |
 | `internal/server/testdata/binary_frames.json` | バイナリフレームの基準のバイト列（Go と Swift のテストが同じものを読む） |
 | `internal/server/contract_test.go`、`testdata/probe_unauthorized.http` | トークン無しの `GET /api/config` への応答の記録（`X-Tabghostty-Daemon: 1` を含む。Swift のプローブのテストが、これをデーモンだと認めるかを確かめる） |
+| `tests/fixtures/agents/agy/1.5.19/` | `agy` 1.5.19 の入力フィクスチャ（`case.json`、`metadata.json`、`stream.raw`） |
 | `tests/fixtures/agents/**/screen.txt`、`screen.meta.json` | `make screens` が生成する最終画面（取り込み直した後は `make screens` で作り直す） |
 
 ### 変更したファイル
@@ -53,7 +56,7 @@ git -C ../webtabinal archive <commit> go.mod go.sum LICENSE cmd internal tests/f
 | `internal/server/server.go`、`server_test.go`、`image_test.go`、`notify_hook_test.go`、`snapshot_test.go` | 認証 Cookie 名を `"tabghostty_token"` に変更、全レスポンスに `X-Tabghostty-Daemon: 1` ヘッダーを付与し `LoopbackListening` で検証、ヘッダー無し 401（webtabinal 相当）の拒否テストを追加 |
 | `internal/integration/`（`inject.go`, `inject_test.go`, `integration.go`, `integration.zsh`, `integration.bash`, `zdot/*`, `bash-inject/bashrc`） | 環境変数・関数名・内部変数接頭辞を `TABGHOSTTY_*` / `__tabghostty_*` / `__tg_*` に分離 |
 | `internal/session/session.go`、`shellenv_test.go`、`shellexit_test.go`、`locale_test.go`、`manager_test.go`、`manager_memo_test.go`、`restore.go` | セッション環境変数を `TABGHOSTTY_SESSION_ID` に変更、`dropForeignShellHooks` で親環境のすべての `WEBTABINAL_*` および `TABGHOSTTY_*` を除去、関連テストを更新 |
-| `internal/agentdetect/registry.go`、`loader_test.go` | マニフェスト既定ディレクトリのコメント・テストを `Tabghostty` へ更新 |
+| `internal/agentdetect/registry.go`、`loader_test.go`、`identity.go`、`identity_test.go`、`types.go`、`golden_test.go` | マニフェスト既定ディレクトリのコメント・テストを `Tabghostty` へ更新、同一ランク一致時のローカルマニフェスト優先、`IDAgy` 定数と `golden_test.go` の検証対象追加 |
 | `cmd/webtabinal/`（`main.go`, `notify.go`, `notify_test.go`, `hooks.go`, `hooks_test.go`, `snapshot.go`, `client.go`, `restore_live_test.go`） | `sessionEnvVar` を `"TABGHOSTTY_SESSION_ID"` に変更、`WEBTABINAL_SESSION_ID` がある入れ子環境では環境変数由来の `TABGHOSTTY_SESSION_ID` を無視するよう修正、出力メッセージと既定ポートを `Tabghostty` / `8643` に統一、`runServe()` のプレースホルダ警告ログを削除 |
 | `internal/static/static.go`、`placeholder/index.html` | ネイティブアプリ専用案内ページへ更新し、`placeholderMarker` を同期 |
 

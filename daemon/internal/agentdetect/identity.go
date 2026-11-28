@@ -9,12 +9,13 @@ import (
 type identityHit struct {
 	id     string
 	rank   int
+	local  bool
 	signal Signal
 }
 
 // Resolve selects a manifest ID from a command line and/or foreground process.
 // Precedence is exact executable, then command pattern, then generic.
-// Same-rank ties use stable manifest ID order.
+// Same-rank ties prefer local manifests over bundled manifests, then stable manifest ID order.
 func (r *Registry) Resolve(command string, fg ForegroundInfo) (id string, signal Signal) {
 	if r == nil {
 		return "", SignalNone
@@ -28,18 +29,22 @@ func (r *Registry) Resolve(command string, fg ForegroundInfo) (id string, signal
 		if !ok {
 			continue
 		}
+		isLocal := r.isLocal(m.ID)
 		if !fg.Failed && exactExecutable(m, fg) {
-			hits = append(hits, identityHit{id: m.ID, rank: 0, signal: SignalProcess})
+			hits = append(hits, identityHit{id: m.ID, rank: 0, local: isLocal, signal: SignalProcess})
 			continue
 		}
 		if commandMatch(m, command) {
-			hits = append(hits, identityHit{id: m.ID, rank: 1, signal: SignalCommand})
+			hits = append(hits, identityHit{id: m.ID, rank: 1, local: isLocal, signal: SignalCommand})
 		}
 	}
 	if len(hits) > 0 {
 		sort.Slice(hits, func(i, j int) bool {
 			if hits[i].rank != hits[j].rank {
 				return hits[i].rank < hits[j].rank
+			}
+			if hits[i].local != hits[j].local {
+				return hits[i].local
 			}
 			return hits[i].id < hits[j].id
 		})

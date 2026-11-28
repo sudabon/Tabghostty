@@ -41,6 +41,7 @@ func (e *LoadError) Unwrap() error {
 type Registry struct {
 	order       []string
 	byID        map[string]*CompiledManifest
+	local       map[string]bool
 	unavailable map[string]error
 	errors      []error
 }
@@ -62,6 +63,7 @@ func DefaultManifestDir() (string, error) {
 func Load(opts LoadOptions) *Registry {
 	reg := &Registry{
 		byID:        map[string]*CompiledManifest{},
+		local:       map[string]bool{},
 		unavailable: map[string]error{},
 	}
 	bundled := opts.Bundled
@@ -168,6 +170,7 @@ func loadLocal(reg *Registry, dir string) error {
 			id := peekID(data)
 			if id != "" {
 				delete(reg.byID, id)
+				delete(reg.local, id)
 				reg.unavailable[id] = err
 			}
 			first = appendErr(first, err)
@@ -176,6 +179,7 @@ func loadLocal(reg *Registry, dir string) error {
 		if prev, ok := seen[m.ID]; ok {
 			err := &LoadError{File: path, Field: "id", Err: fmt.Errorf("duplicate id %q (also %s)", m.ID, prev)}
 			delete(reg.byID, m.ID)
+			delete(reg.local, m.ID)
 			reg.unavailable[m.ID] = err
 			first = appendErr(first, err)
 			continue
@@ -183,6 +187,7 @@ func loadLocal(reg *Registry, dir string) error {
 		seen[m.ID] = path
 		delete(reg.unavailable, m.ID)
 		reg.byID[m.ID] = m
+		reg.local[m.ID] = true
 	}
 	return first
 }
@@ -251,4 +256,11 @@ func (r *Registry) Unavailable(id string) error {
 		return nil
 	}
 	return r.unavailable[id]
+}
+
+func (r *Registry) isLocal(id string) bool {
+	if r == nil {
+		return false
+	}
+	return r.local[id]
 }

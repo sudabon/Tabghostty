@@ -1,0 +1,20 @@
+{
+  "schema_version": 1,
+  "agent": "agy",
+  "version": "1.5.19",
+  "scenario": "background-to-idle",
+  "rows": 24,
+  "columns": 80,
+  "term": "xterm-256color",
+  "locale": "en_US.UTF-8",
+  "platform": "synthetic",
+  "capture_tool_version": "record-agent-fixture/1",
+  "reviewed": true,
+  "osc": {
+    "osc0": false,
+    "osc9": false,
+    "osc99": false,
+    "osc777": false
+  },
+  "notes": "利用者の画像からの再構成で、対話の録画ではない。バックグラウンドタスクの行が表示された後に消え、静かになって idle に戻る遷移を再現した synthetic フィクスチャ。"
+}

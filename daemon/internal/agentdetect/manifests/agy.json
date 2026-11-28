@@ -1,0 +1,31 @@
+{
+  "id": "agy",
+  "display_name": "Antigravity",
+  "schema_version": 1,
+  "match": {
+    "executables": ["agy"],
+    "command_patterns": ["^\\s*(\\S*/)?agy(\\s|$)"]
+  },
+  "screen": {
+    "bottom_lines": 15,
+    "buffer": "active",
+    "states": {
+      "blocked": [],
+      "working": [
+        {"id": "background", "pattern": "^\\s*●\\s+\\[[0-9]{2}:[0-9]{2}:[0-9]{2}\\]\\s+\\S.*\\srunning$"}
+      ],
+      "idle": []
+    }
+  },
+  "authority": {
+    "blocked": [],
+    "working": ["screen", "activity"],
+    "idle": ["screen+quiescence"]
+  },
+  "osc_authoritative": false,
+  "quiescence_ms": 1500,
+  "activity_window_ms": 1000,
+  "activity_min_bytes": 32,
+  "verified_against": ["1.5.19"],
+  "notes": "Verified against agy 1.5.19 using synthetic reconstructions in tests/fixtures/agents/agy/1.5.19. Approval prompts (blocked) and notification OSCs (osc_authoritative) are unverified and disabled."
+}

@@ -82,7 +82,7 @@ func TestManifestPatternsPositiveAndNegative(t *testing.T) {
 		t.Fatal(err)
 	}
 	reg := Load(LoadOptions{DisableLocal: true})
-	for _, id := range []string{IDClaude, IDCodex, IDCursor} {
+	for _, id := range []string{IDClaude, IDCodex, IDCursor, IDAgy} {
 		m, ok := reg.Manifest(id)
 		if !ok {
 			if id == IDCursor {

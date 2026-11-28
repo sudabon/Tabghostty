@@ -1,6 +1,10 @@
 package agentdetect
 
-import "testing"
+import (
+	"os"
+	"path/filepath"
+	"testing"
+)
 
 func TestCursorCommandIdentifiesAgent(t *testing.T) {
 	h := newHarness(t, nil)
@@ -124,5 +128,43 @@ func TestAmbiguousCommandPatternsUseStableID(t *testing.T) {
 	s := mustSnap(t, h.engine, h.id)
 	if s.AgentID != "alpha" {
 		t.Fatalf("agent = %q, want alpha (stable id)", s.AgentID)
+	}
+}
+
+func TestLocalManifestBeatsBundledAtSameRank(t *testing.T) {
+	dir := t.TempDir()
+	localZeta := validJSON("zeta", map[string]any{
+		"match": map[string]any{
+			"executables":      []string{"shared-bin"},
+			"command_patterns": []string{"^shared-cmd(\\s|$)"},
+		},
+	})
+	if err := os.WriteFile(filepath.Join(dir, "zeta.json"), localZeta, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	reg := Load(LoadOptions{
+		LocalDir: dir,
+		Bundled: mapFS(map[string][]byte{
+			"a.json": validJSON("alpha", map[string]any{
+				"match": map[string]any{
+					"executables":      []string{"shared-bin", "bundled-only"},
+					"command_patterns": []string{"^shared-cmd(\\s|$)"},
+				},
+			}),
+			"g.json": validJSON("generic", nil),
+		}),
+	})
+	if len(reg.Errors()) != 0 {
+		t.Fatalf("registry errors: %v", reg.Errors())
+	}
+
+	if id, sig := reg.Resolve("", ForegroundInfo{Executable: "shared-bin"}); id != "zeta" || sig != SignalProcess {
+		t.Fatalf("executable tie = (%q, %q), want (zeta, process)", id, sig)
+	}
+	if id, sig := reg.Resolve("shared-cmd --flag", ForegroundInfo{}); id != "zeta" || sig != SignalCommand {
+		t.Fatalf("command tie = (%q, %q), want (zeta, command)", id, sig)
+	}
+	if id, sig := reg.Resolve("shared-cmd", ForegroundInfo{Executable: "bundled-only"}); id != "alpha" || sig != SignalProcess {
+		t.Fatalf("executable vs command = (%q, %q), want (alpha, process)", id, sig)
 	}
 }
