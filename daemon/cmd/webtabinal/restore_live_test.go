@@ -21,7 +21,7 @@ func liveRestoreEnv(t *testing.T, restoreJSON string) (*session.Manager, string)
 	}
 	home := t.TempDir()
 	t.Setenv("HOME", home)
-	support := filepath.Join(home, "Library", "Application Support", "WebTabinal")
+	support := filepath.Join(home, "Library", "Application Support", "Tabghostty")
 	if err := os.MkdirAll(support, 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -65,6 +65,9 @@ func TestLiveRestoreRecreatesTabsAndRunsTheCommand(t *testing.T) {
 		"commands":{"claude":"echo WT_RESUMED_CLAUDE","codex":"echo WT_RESUMED_CODEX"}}`)
 
 	root := t.TempDir()
+	if resolved, err := filepath.EvalSymlinks(root); err == nil {
+		root = resolved
+	}
 	projA, projB := filepath.Join(root, "alpha"), filepath.Join(root, "beta")
 	for _, p := range []string{projA, projB} {
 		if err := os.MkdirAll(p, 0o755); err != nil {

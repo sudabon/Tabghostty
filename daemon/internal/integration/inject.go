@@ -25,7 +25,7 @@ var zloginScript []byte
 var bashrcScript []byte
 
 // ApplyZshInjection writes inject files and returns env that makes zsh load
-// WebTabinal OSC integration without a ~/.zshrc one-liner.
+// Tabghostty OSC integration without a ~/.zshrc one-liner.
 func ApplyZshInjection(env []string, shell string) ([]string, error) {
 	if filepath.Base(shell) != "zsh" {
 		return env, nil
@@ -58,17 +58,17 @@ func ApplyZshInjection(env []string, shell string) ([]string, error) {
 			}
 		}
 	}
-	env = withoutKeys(env, "ZDOTDIR", "USER_ZDOTDIR", "WEBTABINAL_INJECTION", "WEBTABINAL_INTEGRATION_PATH")
+	env = withoutKeys(env, "ZDOTDIR", "USER_ZDOTDIR", "TABGHOSTTY_INJECTION", "TABGHOSTTY_INTEGRATION_PATH")
 	return append(env,
 		"ZDOTDIR="+zdot,
 		"USER_ZDOTDIR="+userZdot,
-		"WEBTABINAL_INJECTION=1",
-		"WEBTABINAL_INTEGRATION_PATH="+integ,
+		"TABGHOSTTY_INJECTION=1",
+		"TABGHOSTTY_INTEGRATION_PATH="+integ,
 	), nil
 }
 
 // ApplyBashInjection writes inject files and returns env that makes bash load
-// WebTabinal OSC integration without a ~/.bashrc one-liner.
+// Tabghostty OSC integration without a ~/.bashrc one-liner.
 func ApplyBashInjection(env []string, shell string) ([]string, error) {
 	if filepath.Base(shell) != "bash" {
 		return env, nil
@@ -80,10 +80,10 @@ func ApplyBashInjection(env []string, shell string) ([]string, error) {
 	if err != nil {
 		return env, err
 	}
-	env = withoutKeys(env, "WEBTABINAL_INJECTION", "WEBTABINAL_INTEGRATION_PATH")
+	env = withoutKeys(env, "TABGHOSTTY_INJECTION", "TABGHOSTTY_INTEGRATION_PATH")
 	return append(env,
-		"WEBTABINAL_INJECTION=1",
-		"WEBTABINAL_INTEGRATION_PATH="+integ,
+		"TABGHOSTTY_INJECTION=1",
+		"TABGHOSTTY_INTEGRATION_PATH="+integ,
 	), nil
 }
 

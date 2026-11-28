@@ -5,14 +5,14 @@ Defines how Tabghostty finds, starts, authenticates with, and stays connected to
 
 ## Requirements
 
-### Requirement: Read daemon settings from the shared config file
+### Requirement: Read daemon settings from the config file
 
-The client SHALL read `port` and `auth_token` from `~/Library/Application Support/WebTabinal/config.json`. A missing or zero `port` SHALL mean the default port 8642. A `port` that is not an integer in 1–65535 SHALL be reported as a configuration error, and the client SHALL NOT connect to a guessed port.
+The client SHALL read `port` and `auth_token` from `~/Library/Application Support/Tabghostty/config.json`. A missing or zero `port` SHALL mean the default port 8643. A `port` that is not an integer in 1–65535 SHALL be reported as a configuration error, and the client SHALL NOT connect to a guessed port.
 
 #### Scenario: Default port
 
-- **WHEN** the config file has no `port` field
-- **THEN** the client connects to `127.0.0.1:8642`
+- **WHEN** the config file does not exist or has no `port` field
+- **THEN** the client connects to `127.0.0.1:8643`
 
 #### Scenario: Invalid port
 
@@ -21,26 +21,26 @@ The client SHALL read `port` and `auth_token` from `~/Library/Application Suppor
 
 ### Requirement: Detect or start the daemon
 
-On launch the client SHALL determine whether a webtabinal daemon is listening on the configured port by sending an unauthenticated `GET /api/config` and recognizing the daemon's `401` response signature. If no daemon is detected, the client SHALL start the daemon bundled inside the app (`webtabinal-daemon serve`) as a detached process that outlives the app, appending its stdout and stderr to `~/Library/Logs/WebTabinal/daemon.stdio.log`, and SHALL wait up to 15 seconds for it to start listening. If something other than the daemon is listening on the port, the client SHALL NOT start a second daemon and SHALL show an error naming the port.
+On launch the client SHALL determine whether a Tabghostty daemon is listening on the configured port by sending an unauthenticated `GET /api/config` and recognizing the Tabghostty daemon's `401` response signature, including its `X-Tabghostty-Daemon: 1` header. If no daemon is detected, the client SHALL start the daemon bundled inside the app (`tabghostty-daemon serve`) as a detached process that outlives the app, appending its stdout and stderr to `~/Library/Logs/Tabghostty/daemon.stdio.log`, and SHALL wait up to 15 seconds for it to start listening. If something other than a Tabghostty daemon—including a webtabinal daemon—is listening on the port, the client SHALL NOT start a second daemon and SHALL show an error naming the port.
 
 #### Scenario: Daemon already running
 
-- **WHEN** a daemon (for example one started by the browser workflow or by WebTabinal.app) is already listening
+- **WHEN** a Tabghostty daemon is already listening on the configured port
 - **THEN** the client connects to it without starting another daemon
 
 #### Scenario: Daemon not running
 
 - **WHEN** nothing is listening on the configured port
-- **THEN** the client starts the bundled daemon, connects once it is listening, and the daemon keeps running after the app quits
+- **THEN** the client starts the bundled `tabghostty-daemon`, connects once it is listening, and the daemon keeps running after the app quits
 
 #### Scenario: Daemon fails to start
 
 - **WHEN** the bundled daemon does not start listening within 15 seconds
-- **THEN** the client shows an error that points to the daemon log file
+- **THEN** the client shows an error that points to `~/Library/Logs/Tabghostty/daemon.stdio.log`
 
 #### Scenario: Foreign process on the port
 
-- **WHEN** a process that is not the daemon answers on the configured port
+- **WHEN** a process that is not a Tabghostty daemon (including a webtabinal daemon) answers on the configured port
 - **THEN** the client does not start a daemon and shows an error naming the port
 
 ### Requirement: Authenticated requests

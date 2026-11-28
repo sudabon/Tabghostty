@@ -20,11 +20,13 @@ import (
 )
 
 const (
-	cookieName            = "webtabinal_token"
+	cookieName            = "tabghostty_token"
+	daemonHeaderName      = "X-Tabghostty-Daemon"
+	daemonHeaderValue     = "1"
 	contentSecurityPolicy = "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; frame-ancestors 'none'; style-src 'self' 'unsafe-inline'"
 )
 
-var ErrAlreadyRunning = errors.New("webtabinal is already listening")
+var ErrAlreadyRunning = errors.New("tabghostty-daemon is already listening")
 
 type Server struct {
 	cfg       *config.Store
@@ -54,7 +56,7 @@ func (s *Server) ListenAndServe() error {
 	return s.Run(context.Background())
 }
 
-// LoopbackListening reports whether WebTabinal is already serving on 127.0.0.1:port.
+// LoopbackListening reports whether Tabghostty daemon is already serving on 127.0.0.1:port.
 func LoopbackListening(port int) bool {
 	addr := net.JoinHostPort("127.0.0.1", strconv.Itoa(port))
 	client := &http.Client{
@@ -71,7 +73,8 @@ func LoopbackListening(port int) bool {
 	if resp.StatusCode != http.StatusUnauthorized ||
 		resp.Header.Get("X-Frame-Options") != "DENY" ||
 		resp.Header.Get("X-Content-Type-Options") != "nosniff" ||
-		resp.Header.Get("Content-Security-Policy") != contentSecurityPolicy {
+		resp.Header.Get("Content-Security-Policy") != contentSecurityPolicy ||
+		resp.Header.Get(daemonHeaderName) != daemonHeaderValue {
 		return false
 	}
 	body, err := io.ReadAll(io.LimitReader(resp.Body, 64))
@@ -128,6 +131,7 @@ func (s *Server) withSecurity(next http.Handler) http.Handler {
 		w.Header().Set("X-Frame-Options", "DENY")
 		w.Header().Set("X-Content-Type-Options", "nosniff")
 		w.Header().Set("Content-Security-Policy", contentSecurityPolicy)
+		w.Header().Set(daemonHeaderName, daemonHeaderValue)
 
 		port := strconv.Itoa(s.boundPort)
 		hostOK := r.Host == "127.0.0.1:"+port || r.Host == "localhost:"+port

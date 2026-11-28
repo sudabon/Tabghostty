@@ -16,7 +16,7 @@ import Testing
         let server = try MockHTTPServer { request in
             switch (request.method, request.path) {
             case ("GET", "/api/config"):
-                return .json(200, #"{"port":8642,"font_family":"Menlo","font_size":15,"scrollback_lines":2000,"color_scheme":"dark","auth_token":""}"#)
+                return .json(200, #"{"port":8643,"font_family":"Menlo","font_size":15,"scrollback_lines":2000,"color_scheme":"dark","auth_token":""}"#)
             case ("POST", "/api/sessions"):
                 return .json(201, Self.sessionJSON)
             case ("POST", "/api/sessions/s-old/restart"):
@@ -106,7 +106,7 @@ import Testing
             case ("PUT", "/api/sessions/order"):
                 return .json(200, #"{"sessions":[]}"#)
             case ("PATCH", "/api/config"):
-                return .json(200, #"{"port":8642,"sidebar_width":300,"quit_when_no_tabs":false,"auth_token":""}"#)
+                return .json(200, #"{"port":8643,"sidebar_width":300,"quit_when_no_tabs":false,"auth_token":""}"#)
             default:
                 return .text(404, "Not Found", "not found")
             }
@@ -155,7 +155,7 @@ import Testing
         let server = try MockHTTPServer { request in
             switch request.path {
             case "/api/sessions/s1/images":
-                return .json(201, #"{"path":"/Users/me/Library/Application Support/WebTabinal/images/img-1.png","name":"img-1.png","mime":"image/png","bytes":4}"#)
+                return .json(201, #"{"path":"/Users/me/Library/Application Support/Tabghostty/images/img-1.png","name":"img-1.png","mime":"image/png","bytes":4}"#)
             case "/api/sessions/big/images":
                 return .text(413, "Request Entity Too Large", "image exceeds size limit\n")
             default:
@@ -169,7 +169,7 @@ import Testing
 
         let saved = try await client.uploadImage(sessionID: "s1", data: bytes, mimeType: "image/png")
         #expect(saved == SavedImage(
-            path: "/Users/me/Library/Application Support/WebTabinal/images/img-1.png", name: "img-1.png", mime: "image/png", bytes: 4
+            path: "/Users/me/Library/Application Support/Tabghostty/images/img-1.png", name: "img-1.png", mime: "image/png", bytes: 4
         ))
         await #expect(throws: RESTError.self) {
             _ = try await client.uploadImage(sessionID: "big", data: bytes, mimeType: "image/png")

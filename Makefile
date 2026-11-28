@@ -37,7 +37,7 @@ test: check-deps
 test-tsan: check-deps
 	swift test --sanitize=thread $(SWIFT_TEST_FLAGS)
 
-## build/Tabghostty.app を作る（daemon/ を ghostty タグでビルドして同梱する。Web 版の画面は WEBTABINAL_DIR から。WEBTABINAL_DAEMON でビルド済みを指定）
+## build/Tabghostty.app を作る（daemon/ を ghostty タグでビルドして同梱する。TABGHOSTTY_DAEMON でビルド済みを指定）
 app: check-deps
 	bash scripts/build-app.sh
 
@@ -53,9 +53,10 @@ LIBGHOSTTY_VERIFIED := $(shell cat $(VENDOR_XCFRAMEWORK)/.tabghostty-verified 2>
 DAEMON_GO_ENV := PKG_CONFIG=$(CURDIR)/daemon/scripts/pkg-config CGO_ENABLED=1 \
 	CGO_CFLAGS="-g -O2 -DTABGHOSTTY_LIBGHOSTTY_SHA256=$(LIBGHOSTTY_VERIFIED)"
 
-## 同梱するデーモンを daemon/ から ghostty タグでビルドする（daemon/bin/webtabinal）
+## 同梱するデーモンを daemon/ から ghostty タグでビルドする（daemon/bin/tabghostty-daemon）
 daemon: check-deps
-	cd daemon && $(DAEMON_GO_ENV) go build -tags ghostty -o bin/webtabinal ./cmd/webtabinal
+	find daemon/internal/static/dist -mindepth 1 ! -name .gitkeep -exec rm -rf {} +
+	cd daemon && $(DAEMON_GO_ENV) go build -tags ghostty -o bin/tabghostty-daemon ./cmd/webtabinal
 
 ## デーモンのテスト（既定のビルドと、ghostty タグに -race を付けたビルド）
 daemon-test: check-deps

@@ -2,9 +2,9 @@ import Foundation
 import Testing
 @testable import DaemonClient
 
-/// spec: daemon-connection「Read daemon settings from the shared config file」。
+/// spec: daemon-connection「Read daemon settings from the config file」。
 @Suite struct DaemonConfigTests {
-    private let path = "/Users/me/Library/Application Support/WebTabinal/config.json"
+    private let path = "/Users/me/Library/Application Support/Tabghostty/config.json"
     private let secret = "0123456789abcdef-SECRET-TOKEN"
 
     private func parse(_ json: String) throws -> DaemonConfig {
@@ -14,18 +14,18 @@ import Testing
     // Scenario: Default port
     @Test func missingPortUsesDefault() throws {
         let config = try parse(#"{"auth_token":"abc"}"#)
-        #expect(config.port == 8642)
+        #expect(config.port == 8643)
         #expect(config.authToken == "abc")
     }
 
     @Test func zeroPortUsesDefault() throws {
-        #expect(try parse(#"{"port":0}"#).port == 8642)
+        #expect(try parse(#"{"port":0}"#).port == 8643)
     }
 
     @Test func missingFileUsesDefaultsWithoutToken() throws {
         let url = FileManager.default.temporaryDirectory.appendingPathComponent("missing-\(UUID().uuidString)/config.json")
         let config = try DaemonConfig.load(from: url)
-        #expect(config.port == 8642)
+        #expect(config.port == 8643)
         #expect(config.authToken == nil)
         #expect(throws: DaemonConfigError.missingAuthToken(path: url.path)) { try config.requireAuthToken() }
     }
@@ -35,7 +35,7 @@ import Testing
     }
 
     // Scenario: Invalid port
-    @Test(arguments: [#"{"port":true}"#, #"{"port":70000}"#, #"{"port":-1}"#, #"{"port":"8642"}"#, #"{"port":1.5}"#])
+    @Test(arguments: [#"{"port":true}"#, #"{"port":70000}"#, #"{"port":-1}"#, #"{"port":"8643"}"#, #"{"port":1.5}"#])
     func invalidPortIsAConfigurationError(json: String) throws {
         let withToken = json.replacingOccurrences(of: "{", with: "{\"auth_token\":\"\(secret)\",")
         let error = #expect(throws: DaemonConfigError.self) { try parse(withToken) }

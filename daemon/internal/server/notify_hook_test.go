@@ -43,7 +43,7 @@ func newHookServer(t *testing.T) *hookServer {
 // post sends a notify report. An empty token omits authentication entirely.
 func (h *hookServer) post(t *testing.T, sessionID, body, token, origin string) *httptest.ResponseRecorder {
 	t.Helper()
-	host := "127.0.0.1:8642"
+	host := "127.0.0.1:8643"
 	req := httptest.NewRequest(http.MethodPost, "http://"+host+"/api/sessions/"+sessionID+"/notify", strings.NewReader(body))
 	req.Host = host
 	req.Header.Set("Content-Type", "application/json")

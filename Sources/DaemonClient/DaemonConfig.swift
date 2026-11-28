@@ -89,23 +89,23 @@ public enum DaemonConfigError: Error, Equatable, LocalizedError {
         case .invalidPort(let path):
             return "Invalid port in the configuration at \(path). port must be an integer between 1 and 65535."
         case .missingAuthToken(let path):
-            return "The configuration at \(path) has no auth_token. Start the webtabinal daemon once to generate it."
+            return "The configuration at \(path) has no auth_token. Start the Tabghostty daemon once to generate it."
         }
     }
 }
 
-/// webtabinal と共有する config.json（`~/Library/Application Support/WebTabinal/config.json`）の内容。
+/// Tabghostty の config.json（`~/Library/Application Support/Tabghostty/config.json`）の内容。
 public struct DaemonConfig: Equatable, Sendable {
-    public static let defaultPort = 8642
+    public static let defaultPort = 8643
 
     /// config.json の場所。
     public static var defaultURL: URL {
         FileManager.default.homeDirectoryForCurrentUser
-            .appendingPathComponent("Library/Application Support/WebTabinal/config.json")
+            .appendingPathComponent("Library/Application Support/Tabghostty/config.json")
     }
 
     public var path: String
-    /// 1〜65535。config.json に無いか 0 なら 8642。
+    /// 1〜65535。config.json に無いか 0 なら 8643。
     public var port: Int
     /// 認証トークン。config.json が無い（デーモンがまだ一度も起動していない）ときは nil。
     public var authToken: String?
@@ -159,9 +159,9 @@ public struct DaemonConfig: Equatable, Sendable {
 
 /// ログなどの場所。
 public enum DaemonPaths {
-    /// `~/Library/Logs/WebTabinal`
+    /// `~/Library/Logs/Tabghostty`
     public static var logDirectory: URL {
-        FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Logs/WebTabinal")
+        FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Logs/Tabghostty")
     }
 
     /// デーモンの標準出力・標準エラーを追記するファイル。

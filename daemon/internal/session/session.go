@@ -389,23 +389,31 @@ func (s *Session) replyColorQueries(ids []int) {
 
 func shellEnv(id string, p osc.Palette) []string {
 	env := append(dropForeignShellHooks(os.Environ()),
-		fmt.Sprintf("WEBTABINAL_SESSION_ID=%s", id),
+		fmt.Sprintf("TABGHOSTTY_SESSION_ID=%s", id),
 		"TERM=xterm-256color",
 	)
 	return withLocaleEnv(mergeThemeEnv(env, p), detectUTF8Locale())
 }
 
 // dropForeignShellHooks removes shell-integration hooks inherited from the
-// terminal that started the daemon. PROMPT_COMMAND is not normally exported,
+// terminal that started the daemon, stripping all WEBTABINAL_* and TABGHOSTTY_*
+// variables (the current session's TABGHOSTTY_* variables are re-added
+// afterward) so nested or cross-app launches never route hooks or shell
+// integration to the wrong app. Non-integration TABGHOSTTY_* variables (such as
+// TABGHOSTTY_INSTALL_DIR) are also stripped from session shells. PROMPT_COMMAND
+// is not normally exported,
 // so an environment entry means some other terminal's integration exported it;
-// the function it names is never defined inside a WebTabinal session, and our
+// the function it names is never defined inside a Tabghostty session, and our
 // bash integration would faithfully invoke it on every prompt. A PROMPT_COMMAND
 // the user's own startup files set is unaffected, because it is established
 // after the session shell starts.
 func dropForeignShellHooks(env []string) []string {
 	out := make([]string, 0, len(env))
 	for _, e := range env {
-		if key, _, _ := strings.Cut(e, "="); key == "PROMPT_COMMAND" {
+		key, _, _ := strings.Cut(e, "=")
+		if key == "PROMPT_COMMAND" ||
+			strings.HasPrefix(key, "WEBTABINAL_") ||
+			strings.HasPrefix(key, "TABGHOSTTY_") {
 			continue
 		}
 		out = append(out, e)

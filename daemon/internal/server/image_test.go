@@ -42,7 +42,7 @@ func newImageServer(t *testing.T, withStore bool) *imageServer {
 
 func (s *imageServer) post(t *testing.T, sessionID string, body []byte, token string) *httptest.ResponseRecorder {
 	t.Helper()
-	host := "127.0.0.1:8642"
+	host := "127.0.0.1:8643"
 	req := httptest.NewRequest(http.MethodPost, "http://"+host+"/api/sessions/"+sessionID+"/images", bytes.NewReader(body))
 	req.Host = host
 	req.Header.Set("Content-Type", "application/octet-stream")

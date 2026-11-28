@@ -51,13 +51,18 @@ VERSION="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$TARG
 # 3. デーモンを新しくする手順を案内する（デーモンとセッションはそのまま）。
 cat <<EOF
 install-app: ${TARGET_APP} を置き換えました（バージョン: ${VERSION}、同梱のデーモン: ${REVISION}）
-install-app: デーモンとセッションは止めていません。Tabghostty を起動すると、同じセッションにつながります。
+install-app: 起動中の tabghostty-daemon とそのセッションは止めていません。すでに tabghostty-daemon が動いていれば、Tabghostty を起動すると同じセッションにつながります。
 
 同梱のデーモンを新しくするには、セッションを閉じてよいときに、次を実行してから Tabghostty を起動し直してください
 （作業中のシェルは失われます。エージェントのタブは、セッションの復元が有効なら戻ります）。
 
-  pkill -f 'webtabinal-daemon serve'
+  pkill -f 'tabghostty-daemon serve'
 
-起動中のデーモンがどのアプリのものかは、\`pgrep -fl 'webtabinal-daemon serve'\` で確かめられます。
+起動中のデーモンがどのアプリのものかは、\`pgrep -fl 'tabghostty-daemon serve'\` で確かめられます（webtabinal のデーモンには影響しません）。
 同梱しているデーモンは、About ${APP_NAME} の「Bundled daemon」で確かめられます。
+
+※ 旧版 Tabghostty（webtabinal-daemon / ポート 8642 共有時代）から初めて更新する場合:
+  - 旧 webtabinal-daemon（8642）はそのまま残り、新しい Tabghostty は tabghostty-daemon（8643）を空の状態で起動するため、以前のセッションにはつながりません。
+  - 旧タブ、WebTabinal/restore.json の復元情報、設定は自動では引き継がれません。
+  - 既存の \`webtabinal notify\` フックは Tabghostty のセッションではエラーを出さずに無視されます。\`tabghostty-daemon hooks print\` の手順でフックを追加してください。
 EOF

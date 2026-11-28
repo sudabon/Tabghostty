@@ -1,18 +1,15 @@
 #!/usr/bin/env bash
-# build/Tabghostty.app を作る（design D8、phase6 design D7）。
+# build/Tabghostty.app を作る（design D8、phase6 design D7、decouple-from-webtabinal）。
 #
-#   make app                                        daemon/ を ghostty タグでビルドして同梱する（Web 版の画面は ../webtabinal から）
-#   WEBTABINAL_DIR=/path/to/webtabinal make app     Web 版の画面をビルドする webtabinal のチェックアウトを指定する
-#   WEBTABINAL_DAEMON=/path/to/webtabinal make app  ビルド済みのデーモンを同梱する（daemon/ はビルドしない）
+#   make app                                              daemon/ を ghostty タグでビルドして同梱する
+#   TABGHOSTTY_DAEMON=/path/to/tabghostty-daemon make app ビルド済みのデーモンを同梱する（daemon/ はビルドしない）
 #
 # アプリアイコンは Resources/icon.svg から scripts/generate-icon.swift で作り、Contents/Resources/AppIcon.icns に置く（phase7 design D2）。
-# デーモンは Contents/MacOS/webtabinal-daemon として置く。Info.plist の TabghosttyDaemonRevision に、
+# デーモンは Contents/MacOS/tabghostty-daemon として置く。Info.plist の TabghosttyDaemonRevision に、
 # 同梱したデーモンの出どころ（tabghostty-<コミット>。ビルド済みのバイナリを使ったときは prebuilt）を記録する。
-# webtabinal は Web 版の画面（web/dist。webtabinal では gitignore 済み）のビルドにだけ使い、ソースは変えない。
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-WEBTABINAL_DIR="${WEBTABINAL_DIR:-$ROOT/../webtabinal}"
 APP_NAME="Tabghostty"
 BUNDLE_ID="com.tabghostty.app"
 OUTPUT_DIR="$ROOT/build"
@@ -21,32 +18,18 @@ STATIC_DIST="$ROOT/daemon/internal/static/dist"
 ICON_SOURCE="$ROOT/Resources/icon.svg"
 
 die() { echo "build-app: $*" >&2; exit 1; }
-warn() { echo "build-app: 警告: $*" >&2; }
-
-# Web 版の画面を daemon/internal/static/dist に置く（無ければプレースホルダの画面のまま）。
-prepare_web_ui() {
-  find "$STATIC_DIST" -mindepth 1 ! -name .gitkeep -exec rm -rf {} +
-  if [[ -f "$WEBTABINAL_DIR/web/package.json" ]]; then
-    echo "build-app: Web 版の画面をビルドします: $WEBTABINAL_DIR/web"
-    npm --prefix "$WEBTABINAL_DIR/web" run build
-    [[ -f "$WEBTABINAL_DIR/web/dist/index.html" ]] || die "Web 版の画面のビルド結果が見つかりません: $WEBTABINAL_DIR/web/dist"
-    cp -R "$WEBTABINAL_DIR/web/dist/." "$STATIC_DIST/"
-  else
-    warn "webtabinal のチェックアウトが無いので、ブラウザ版の画面はプレースホルダになります（WEBTABINAL_DIR で指定できます。既定値: $ROOT/../webtabinal）。"
-  fi
-}
 
 # 1. デーモンを用意する（Swift のビルドより先に、失敗を知らせる）。
-if [[ -n "${WEBTABINAL_DAEMON:-}" ]]; then
-  [[ -f "$WEBTABINAL_DAEMON" && -x "$WEBTABINAL_DAEMON" ]] \
-    || die "WEBTABINAL_DAEMON に指定したファイルが無いか、実行できません: $WEBTABINAL_DAEMON"
-  DAEMON="$WEBTABINAL_DAEMON"
+if [[ -n "${TABGHOSTTY_DAEMON:-}" ]]; then
+  [[ -f "$TABGHOSTTY_DAEMON" && -x "$TABGHOSTTY_DAEMON" ]] \
+    || die "TABGHOSTTY_DAEMON に指定したファイルが無いか、実行できません: $TABGHOSTTY_DAEMON"
+  DAEMON="$TABGHOSTTY_DAEMON"
   DAEMON_REVISION="prebuilt"
 else
-  prepare_web_ui
+  find "$STATIC_DIST" -mindepth 1 ! -name .gitkeep -exec rm -rf {} +
   echo "build-app: デーモンを daemon/ から ghostty タグでビルドします"
   make -C "$ROOT" daemon
-  DAEMON="$ROOT/daemon/bin/webtabinal"
+  DAEMON="$ROOT/daemon/bin/tabghostty-daemon"
   [[ -x "$DAEMON" ]] || die "デーモンのビルド結果が見つかりません: $DAEMON"
   DAEMON_REVISION="tabghostty-$(git -C "$ROOT" rev-parse HEAD 2>/dev/null || echo unknown)"
   if [[ -n "$(git -C "$ROOT" status --porcelain -- daemon 2>/dev/null)" ]]; then
@@ -71,8 +54,8 @@ trap 'rm -rf "$STAGING"' EXIT
 STAGED_APP="$STAGING/$APP_NAME.app"
 mkdir -p "$STAGED_APP/Contents/MacOS" "$STAGED_APP/Contents/Resources"
 cp "$BIN_DIR/$APP_NAME" "$STAGED_APP/Contents/MacOS/$APP_NAME"
-cp "$DAEMON" "$STAGED_APP/Contents/MacOS/webtabinal-daemon"
-chmod 755 "$STAGED_APP/Contents/MacOS/$APP_NAME" "$STAGED_APP/Contents/MacOS/webtabinal-daemon"
+cp "$DAEMON" "$STAGED_APP/Contents/MacOS/tabghostty-daemon"
+chmod 755 "$STAGED_APP/Contents/MacOS/$APP_NAME" "$STAGED_APP/Contents/MacOS/tabghostty-daemon"
 [[ -f "$ICON_SOURCE" ]] || die "アイコンの元画像が見つかりません: $ICON_SOURCE"
 swift "$ROOT/scripts/generate-icon.swift" "$ICON_SOURCE" "$STAGED_APP/Contents/Resources/AppIcon.icns" >/dev/null \
   || die "アイコンを作れません: $ICON_SOURCE"
@@ -117,7 +100,7 @@ EOF
 plutil -lint "$STAGED_APP/Contents/Info.plist" >/dev/null
 
 # 5. ad-hoc で署名する（内側の実行ファイルから）。
-codesign --force --sign - "$STAGED_APP/Contents/MacOS/webtabinal-daemon"
+codesign --force --sign - "$STAGED_APP/Contents/MacOS/tabghostty-daemon"
 codesign --force --sign - "$STAGED_APP"
 
 rm -rf "$APP"

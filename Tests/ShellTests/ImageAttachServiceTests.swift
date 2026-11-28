@@ -10,7 +10,7 @@ import TerminalUI
 @Suite(.serialized) struct ImageAttachServiceTests {
     private let png = AttachableImage(data: Data([0x89, 0x50, 0x4E, 0x47]), mimeType: "image/png")
     private let jpeg = AttachableImage(data: Data([0xFF, 0xD8, 0xFF]), mimeType: "image/jpeg")
-    private let support = "/Users/me/Library/Application Support/WebTabinal/images"
+    private let support = "/Users/me/Library/Application Support/Tabghostty/images"
 
     private func typed(_ harness: ShellHarness) async throws -> String {
         _ = await waitUntil { !harness.sink.inputBytes.isEmpty }
@@ -26,8 +26,8 @@ import TerminalUI
         harness.sink.removeAll()
 
         let text = await harness.shell.imageAttach?.attach([png, jpeg])
-        let expected = "/Users/me/Library/Application\\ Support/WebTabinal/images/img-1.png "
-            + "/Users/me/Library/Application\\ Support/WebTabinal/images/img-2.jpg "
+        let expected = "/Users/me/Library/Application\\ Support/Tabghostty/images/img-1.png "
+            + "/Users/me/Library/Application\\ Support/Tabghostty/images/img-2.jpg "
         #expect(text == expected)
         #expect(uploader.uploads.map(\.sid) == ["a", "a"])
         #expect(uploader.uploads.map(\.mime) == ["image/png", "image/jpeg"])

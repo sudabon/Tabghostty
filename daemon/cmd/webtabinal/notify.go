@@ -19,9 +19,25 @@ import (
 // leash: the daemon is on loopback and either answers at once or is not there.
 const notifyHTTPTimeout = 2 * time.Second
 
-// SessionEnvVar names the session that WebTabinal exports into every shell, and
+// sessionEnvVar names the session that Tabghostty exports into every shell, and
 // that a coding agent's hook processes therefore inherit.
-const sessionEnvVar = "WEBTABINAL_SESSION_ID"
+const sessionEnvVar = "TABGHOSTTY_SESSION_ID"
+
+// webtabinalSessionEnvVar is exported by webtabinal into its own sessions.
+// Tabghostty strips WEBTABINAL_* from every session it spawns, so seeing this
+// variable alongside TABGHOSTTY_SESSION_ID means webtabinal was launched inside
+// a Tabghostty tab and inherited a stale parent session ID.
+const webtabinalSessionEnvVar = "WEBTABINAL_SESSION_ID"
+
+// sessionFromEnv returns the Tabghostty session ID from the environment, or
+// empty when running inside a webtabinal session (where any TABGHOSTTY_SESSION_ID
+// came from a parent Tabghostty tab that launched webtabinal).
+func sessionFromEnv(getenv func(string) string) string {
+	if strings.TrimSpace(getenv(webtabinalSessionEnvVar)) != "" {
+		return ""
+	}
+	return strings.TrimSpace(getenv(sessionEnvVar))
+}
 
 type notifyOptions struct {
 	SessionID string
@@ -37,7 +53,7 @@ func notifyUsage() string {
 
 // parseNotifyArgs reads the report from flags, falling back to envSession for
 // the session. A missing session is not a usage error: a hook can fire outside
-// a WebTabinal session, and there is simply nothing to report then.
+// a Tabghostty session, and there is simply nothing to report then.
 func parseNotifyArgs(args []string, envSession string) (notifyOptions, error) {
 	opts := notifyOptions{
 		SessionID: envSession,

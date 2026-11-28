@@ -27,15 +27,15 @@ func TestApplyZshInjectionSetsZDOTDIR(t *testing.T) {
 	if got := envValue(env, "USER_ZDOTDIR"); got != home {
 		t.Fatalf("USER_ZDOTDIR = %q, want %q", got, home)
 	}
-	if got := envValue(env, "WEBTABINAL_INJECTION"); got != "1" {
-		t.Fatalf("WEBTABINAL_INJECTION = %q", got)
+	if got := envValue(env, "TABGHOSTTY_INJECTION"); got != "1" {
+		t.Fatalf("TABGHOSTTY_INJECTION = %q", got)
 	}
 	integ, err := paths.IntegrationPath()
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := envValue(env, "WEBTABINAL_INTEGRATION_PATH"); got != integ {
-		t.Fatalf("WEBTABINAL_INTEGRATION_PATH = %q, want %q", got, integ)
+	if got := envValue(env, "TABGHOSTTY_INTEGRATION_PATH"); got != integ {
+		t.Fatalf("TABGHOSTTY_INTEGRATION_PATH = %q, want %q", got, integ)
 	}
 	for _, name := range []string{".zshenv", ".zprofile", ".zshrc", ".zlogin"} {
 		path := filepath.Join(zdot, name)
@@ -91,11 +91,11 @@ func TestApplyBashInjectionSetsEnvAndWritesFiles(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := envValue(env, "WEBTABINAL_INTEGRATION_PATH"); got != integ {
-		t.Fatalf("WEBTABINAL_INTEGRATION_PATH = %q, want %q", got, integ)
+	if got := envValue(env, "TABGHOSTTY_INTEGRATION_PATH"); got != integ {
+		t.Fatalf("TABGHOSTTY_INTEGRATION_PATH = %q, want %q", got, integ)
 	}
-	if got := envValue(env, "WEBTABINAL_INJECTION"); got != "1" {
-		t.Fatalf("WEBTABINAL_INJECTION = %q", got)
+	if got := envValue(env, "TABGHOSTTY_INJECTION"); got != "1" {
+		t.Fatalf("TABGHOSTTY_INJECTION = %q", got)
 	}
 	if _, err := os.Stat(integ); err != nil {
 		t.Fatalf("integration.bash: %v", err)

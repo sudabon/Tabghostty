@@ -5,8 +5,8 @@ import (
 	"path/filepath"
 )
 
-const AppName = "WebTabinal"
-const CLIName = "webtabinal"
+const AppName = "Tabghostty"
+const CLIName = "tabghostty-daemon"
 
 func Home() (string, error) {
 	return os.UserHomeDir()

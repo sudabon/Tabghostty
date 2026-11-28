@@ -96,7 +96,7 @@ func TestShellEnvSetsUTF8LocaleWhenUnset(t *testing.T) {
 	if !strings.HasSuffix(lang, ".UTF-8") {
 		t.Fatalf("LANG = %q, want a .UTF-8 locale", lang)
 	}
-	if !slices.Contains(got, "WEBTABINAL_SESSION_ID=sid-1") {
+	if !slices.Contains(got, "TABGHOSTTY_SESSION_ID=sid-1") {
 		t.Fatalf("env = %#v, want session id preserved", got)
 	}
 	if !slices.Contains(got, "TERM=xterm-256color") {

@@ -247,7 +247,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValid
                 try? await Task.sleep(for: Self.connectionWatchInterval)
                 guard !Task.isCancelled else { return }
                 // プローブは送受信ごとに 300 ms のタイムアウトで同期的にブロックするので、メインスレッドの外で行う。
-                let result = await Task.detached { probeWebTabinal(port: port) }.value
+                let result = await Task.detached { probeTabghostty(port: port) }.value
                 guard !Task.isCancelled else { return }
                 self?.windowController?.showConnectionLost(ConnectionLostReason(probe: result, port: port), onAction: restart)
             }

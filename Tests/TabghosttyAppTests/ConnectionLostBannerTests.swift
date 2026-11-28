@@ -8,10 +8,10 @@ import Testing
 @Suite struct ConnectionLostBannerTests {
     // 切れている間のプローブの結果から、帯に出す理由を決める。応答を読み切れないもの（忙しいデーモンかもしれない）は再接続を待つ。
     @Test func reasonFollowsTheProbe() {
-        #expect(ConnectionLostReason(probe: .daemon, port: 8642) == .reconnecting)
-        #expect(ConnectionLostReason(probe: .unverified, port: 8642) == .reconnecting)
-        #expect(ConnectionLostReason(probe: .notListening, port: 8642) == .daemonStopped)
-        #expect(ConnectionLostReason(probe: .foreign, port: 8642) == .portInUse(port: 8642))
+        #expect(ConnectionLostReason(probe: .daemon, port: 8643) == .reconnecting)
+        #expect(ConnectionLostReason(probe: .unverified, port: 8643) == .reconnecting)
+        #expect(ConnectionLostReason(probe: .notListening, port: 8643) == .daemonStopped)
+        #expect(ConnectionLostReason(probe: .foreign, port: 8643) == .portInUse(port: 8643))
     }
 
     @Test func reconnectingShowsNoButton() {
@@ -24,7 +24,7 @@ import Testing
     // 利用者が何かできるときはボタンを出す。押したら一度だけ動き、もう一度出すまでは押せない。
     @Test(arguments: [
         (ConnectionLostReason.daemonStopped, "Start Daemon", "not running"),
-        (ConnectionLostReason.portInUse(port: 8642), "Retry", "port 8642"),
+        (ConnectionLostReason.portInUse(port: 8643), "Retry", "port 8643"),
         (ConnectionLostReason.rejected(status: 401), "Reconnect", "HTTP 401"),
     ])
     func actionableReasonsShowAButtonThatRunsOnce(reason: ConnectionLostReason, title: String, text: String) {

@@ -59,7 +59,7 @@ func hookSnippets() map[string]hookSnippet {
 		},
 		"codex": {
 			path: "~/.codex/config.toml",
-			note: "Codex は hook を必要としません。ターン完了時に Codex 自身が OSC 9 を端末へ書くので、WebTabinal はそれを拾います。",
+			note: "Codex は hook を必要としません。ターン完了時に Codex 自身が OSC 9 を端末へ書くので、Tabghostty はそれを拾います。",
 			body: func(string) string {
 				return `[tui]
 notifications = ["agent-turn-complete", "approval-requested"]
@@ -83,7 +83,7 @@ func hooksUsage() string {
 }
 
 // runHooksPrint prints the fragment for one agent. bin is the absolute path of
-// this binary, so the pasted command works without webtabinal being on PATH.
+// this binary, so the pasted command works without tabghostty-daemon being on PATH.
 func runHooksPrint(wOut, wErr io.Writer, args []string, bin string) int {
 	if len(args) != 2 || args[0] != "print" {
 		fmt.Fprintf(wErr, "%s\n", hooksUsage())

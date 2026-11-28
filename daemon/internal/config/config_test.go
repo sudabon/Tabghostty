@@ -65,11 +65,11 @@ func TestColorSchemeDefaultsToSystem(t *testing.T) {
 
 	home := t.TempDir()
 	t.Setenv("HOME", home)
-	support := filepath.Join(home, "Library", "Application Support", "WebTabinal")
+	support := filepath.Join(home, "Library", "Application Support", "Tabghostty")
 	if err := os.MkdirAll(support, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(support, "config.json"), []byte(`{"port":8642}`), 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(support, "config.json"), []byte(`{"port":8643}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
 
@@ -85,7 +85,7 @@ func TestColorSchemeDefaultsToSystem(t *testing.T) {
 func TestLoadNormalizesInvalidColorScheme(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
-	support := filepath.Join(home, "Library", "Application Support", "WebTabinal")
+	support := filepath.Join(home, "Library", "Application Support", "Tabghostty")
 	if err := os.MkdirAll(support, 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -222,11 +222,11 @@ func TestKeyBindingsDefaultsToDisabledChord(t *testing.T) {
 func TestOlderConfigGainsKeyBindingDefaults(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
-	support := filepath.Join(home, "Library", "Application Support", "WebTabinal")
+	support := filepath.Join(home, "Library", "Application Support", "Tabghostty")
 	if err := os.MkdirAll(support, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(support, "config.json"), []byte(`{"port":8642,"font_size":16}`), 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(support, "config.json"), []byte(`{"port":8643,"font_size":16}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
 
@@ -369,7 +369,7 @@ func TestNotificationCommandsDefaults(t *testing.T) {
 func TestOlderConfigGainsNotificationCommandsDefault(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
-	support := filepath.Join(home, "Library", "Application Support", "WebTabinal")
+	support := filepath.Join(home, "Library", "Application Support", "Tabghostty")
 	if err := os.MkdirAll(support, 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -394,7 +394,7 @@ func TestOlderConfigGainsNotificationCommandsDefault(t *testing.T) {
 func TestExplicitEmptyNotificationCommandsIsPreserved(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
-	support := filepath.Join(home, "Library", "Application Support", "WebTabinal")
+	support := filepath.Join(home, "Library", "Application Support", "Tabghostty")
 	if err := os.MkdirAll(support, 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -476,11 +476,11 @@ func TestGetDoesNotShareNotificationCommandsBacking(t *testing.T) {
 func TestOlderConfigGainsAgentStateDefaults(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
-	support := filepath.Join(home, "Library", "Application Support", "WebTabinal")
+	support := filepath.Join(home, "Library", "Application Support", "Tabghostty")
 	if err := os.MkdirAll(support, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(support, "config.json"), []byte(`{"port":8642,"font_size":16,"notification":{"enabled":false,"always":true,"min_duration_ms":4000,"sound":true}}`), 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(support, "config.json"), []byte(`{"port":8643,"font_size":16,"notification":{"enabled":false,"always":true,"min_duration_ms":4000,"sound":true}}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
 
@@ -504,7 +504,7 @@ func TestOlderConfigGainsAgentStateDefaults(t *testing.T) {
 func TestOlderConfigPreservesExplicitStateFalseAndZero(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
-	support := filepath.Join(home, "Library", "Application Support", "WebTabinal")
+	support := filepath.Join(home, "Library", "Application Support", "Tabghostty")
 	if err := os.MkdirAll(support, 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -605,11 +605,11 @@ func TestShiftEnterNewlineDefaultsToTrue(t *testing.T) {
 func TestShiftEnterNewlineSurvivesConfigWrittenBeforeTheOption(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
-	support := filepath.Join(home, "Library", "Application Support", "WebTabinal")
+	support := filepath.Join(home, "Library", "Application Support", "Tabghostty")
 	if err := os.MkdirAll(support, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(support, "config.json"), []byte(`{"port":8642}`), 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(support, "config.json"), []byte(`{"port":8643}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
 
@@ -640,7 +640,7 @@ func TestShiftEnterNewlineCanBeTurnedOff(t *testing.T) {
 func TestOlderConfigDefaultsNotifyOnIdleToOff(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
-	support := filepath.Join(home, "Library", "Application Support", "WebTabinal")
+	support := filepath.Join(home, "Library", "Application Support", "Tabghostty")
 	if err := os.MkdirAll(support, 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -665,7 +665,7 @@ func TestOlderConfigDefaultsNotifyOnIdleToOff(t *testing.T) {
 func TestConfigPreservesExplicitNotifyOnIdle(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
-	support := filepath.Join(home, "Library", "Application Support", "WebTabinal")
+	support := filepath.Join(home, "Library", "Application Support", "Tabghostty")
 	if err := os.MkdirAll(support, 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -712,7 +712,7 @@ func TestRestoreDefaults(t *testing.T) {
 }
 
 func TestOlderConfigGainsRestoreDefaults(t *testing.T) {
-	store := storeWithConfig(t, `{"port":8642,"font_size":16,"state":{"enabled":false}}`)
+	store := storeWithConfig(t, `{"port":8643,"font_size":16,"state":{"enabled":false}}`)
 
 	got := store.Public()
 	if !reflect.DeepEqual(got.Restore, Defaults().Restore) {
@@ -826,7 +826,7 @@ func storeWithConfig(t *testing.T, raw string) *Store {
 	t.Helper()
 	home := t.TempDir()
 	t.Setenv("HOME", home)
-	support := filepath.Join(home, "Library", "Application Support", "WebTabinal")
+	support := filepath.Join(home, "Library", "Application Support", "Tabghostty")
 	if err := os.MkdirAll(support, 0o755); err != nil {
 		t.Fatal(err)
 	}

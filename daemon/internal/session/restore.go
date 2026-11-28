@@ -10,7 +10,7 @@ const (
 	// prompt. Short enough that the command lands the moment the shell is
 	// ready, cheap enough to run per restored tab.
 	readyPollInterval = 25 * time.Millisecond
-	// readyPollTimeout bounds the wait. A shell without WebTabinal integration
+	// readyPollTimeout bounds the wait. A shell without Tabghostty integration
 	// never reports a prompt, so the command goes in once this elapses.
 	readyPollTimeout = 2000 * time.Millisecond
 )
