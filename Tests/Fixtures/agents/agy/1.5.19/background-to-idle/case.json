@@ -1,0 +1,34 @@
+{
+  "schema_version": 1,
+  "identity": {
+    "command": "agy"
+  },
+  "steps": [
+    {
+      "name": "background",
+      "byte_start": 0,
+      "byte_end": 376,
+      "advance_ms": 120,
+      "expect": {
+        "agent_id": "agy",
+        "state": "working",
+        "signal": "screen",
+        "change_count": 2
+      },
+      "output_bytes": 4
+    },
+    {
+      "name": "idle",
+      "byte_start": 376,
+      "byte_end": 713,
+      "advance_ms": 1620,
+      "expect": {
+        "agent_id": "agy",
+        "state": "idle",
+        "signal": "screen",
+        "change_count": 3
+      },
+      "output_bytes": 4
+    }
+  ]
+}

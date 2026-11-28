@@ -11,6 +11,7 @@ const (
 	IDClaude  = "claude"
 	IDCodex   = "codex"
 	IDCursor  = "cursor-agent"
+	IDAgy     = "agy"
 	IDGeneric = "generic"
 )
 
