@@ -2,7 +2,7 @@
 
 ## Why
 
-agy（Antigravity CLI）がバックグラウンドでコマンドを実行している間、サイドバーの pill が `working` ではなく `idle` になる。agy はタスクの完了を待っており、終わり次第ターンを再開するので、利用者から見ると「作業中」である。さらに、`working` から `idle` に変わった時点で、デーモンが「Ready for input」の `notify` を送る。そのため、背面のタブには未読の印が付く（`notification.commands` に `agy` があれば通知も出る）。まだ終わっていないのに、終わったように見える。
+agy（Antigravity CLI）がバックグラウンドでコマンドを実行している間、サイドバーの pill が `working` ではなく `idle` になる。agy はタスクの完了を待っており、終わり次第ターンを再開するので、利用者から見ると「作業中」である。さらに、`state.notify_on_idle` が有効な環境（既定値は `false`）では、`working` から `idle` に変わった時点でデーモンが「Ready for input」の `notify` を送る。そのため、背面のタブには未読の印が付く（`notification.commands` に `agy` があれば通知も出る）。まだ終わっていないのに、終わったように見える。
 
 原因は、デーモンの状態検出に agy 用のマニフェストが無いことにある。
 
@@ -31,7 +31,7 @@ Claude Code の同じ状況（`✻ … still running`）は、`claude` マニフ
 利用者から見た変更は、次の 2 点である。
 
 - agy のタブの pill が、バックグラウンドタスクの実行中は `working` になる。
-- 「Ready for input」の `notify`（未読の印と通知）が、タスクが終わって agy の入力待ちに戻ったときに届く（今は、タスクの開始から約 1.5 秒後に届いている）。
+- `state.notify_on_idle` が有効なとき、「Ready for input」の `notify`（未読の印と通知）が、タスクが終わって agy の入力待ちに戻ったときに届く（既定値は `false`。有効な環境では、今はタスクの開始から約 1.5 秒後に届いている）。
 
 設定画面の項目は追加しない。
 
@@ -51,8 +51,11 @@ Claude Code の同じ状況（`✻ … still running`）は、`claude` マニフ
 
 - `daemon/internal/agentdetect/manifests/agy.json`（新規）
 - `daemon/internal/agentdetect/types.go`（`IDAgy` 定数）
+- `daemon/internal/agentdetect/registry.go`、`identity.go`、`identity_test.go`（同一ランク一致時にローカルマニフェストを同梱マニフェストより優先）
 - `daemon/internal/agentdetect/agy_test.go`（新規）
+- `daemon/internal/agentdetect/golden_test.go`（`IDAgy` を検証対象に追加）
 - `daemon/tests/fixtures/agents/agy/1.5.19/`（新規のフィクスチャ。`screen.txt` と `screen.meta.json` は `make screens` で作る）
+- `daemon/UPSTREAM.md`（追加・変更ファイル一覧へ agy の変更を追記）
 - 通知: デーモンの `notify`（`source: screen`）のタイトルが、マニフェストの表示名（`Antigravity`）になる。今は `Generic TUI`。
-- 既存の利用者への影響: ローカルのマニフェスト（`~/Library/Application Support/Tabghostty/manifests/`）で `agy` を定義していれば、今までどおりローカルの定義が優先される。移行は不要。
+- 既存の利用者への影響: ローカルのマニフェスト（`~/Library/Application Support/Tabghostty/manifests/`）で `agy` を定義していれば、ID が `agy` の場合だけでなく別 ID（例: `antigravity`）で `executables: ["agy"]` などを定義している場合も、今までどおりローカルの定義が優先される。移行は不要。
 - アプリ（Swift）とブラウザ版は変更しない。

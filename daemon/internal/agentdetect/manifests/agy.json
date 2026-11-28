@@ -4,7 +4,7 @@
   "schema_version": 1,
   "match": {
     "executables": ["agy"],
-    "command_patterns": ["(^|/)agy(\\s|$)"]
+    "command_patterns": ["^\\s*(\\S*/)?agy(\\s|$)"]
   },
   "screen": {
     "bottom_lines": 15,

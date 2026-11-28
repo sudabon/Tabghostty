@@ -22,5 +22,5 @@
 ## 3. 実機での確認（要手動確認）
 
 - [x] 3.1 `make install` の後、Tabghostty のタブで agy を起動し、`sleep 60` をバックグラウンドで実行させる。待機中に、サイドバーの pill が `working` のままであること、`tabghostty-daemon state snapshot <session-id> --json` の `agent.id` が `agy`、`matches.working` に `background` があることを確かめる
-- [x] 3.2 3.1 のタスクが終わった後、agy の入力待ちに戻ると pill が `idle` になり、背面のタブなら未読の印が 1 回だけ付くことを確かめる。終わった後の行の形を、`state snapshot` の `lines` で確かめ、design の Open Questions を閉じる（分かった形を `background-to-idle` の `metadata.json` の `notes` に書く）
+- [x] 3.2 3.1 のタスクが終わった後、agy の入力待ちに戻ると pill が `idle` になり、`state.notify_on_idle: true`（既定値は `false`）の環境で背面のタブなら未読の印が 1 回だけ付くことを確かめる。終わった後の行の形を、`state snapshot` の `lines` で確かめ、design の Open Questions を閉じる（分かった形を `background-to-idle` の `metadata.json` の `notes` に書く）
 - [x] 3.3 バックグラウンドタスクを 2 つ同時に動かしたときと、タブの幅を 60 列ほどに狭めたときも、`matches.working` に `background` が出ることを確かめる。出ないときは、その行の形でフィクスチャとテストを足し、パターンを直す（design「Risks / Trade-offs」）

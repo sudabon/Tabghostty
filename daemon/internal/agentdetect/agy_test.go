@@ -1,6 +1,8 @@
 package agentdetect
 
 import (
+	"os"
+	"path/filepath"
 	"testing"
 )
 
@@ -9,7 +11,13 @@ func identifyAgy(h *harness) {
 }
 
 func TestAgyRecognizedByCommand(t *testing.T) {
-	for _, cmd := range []string{"agy", "/opt/tools/bin/agy --resume"} {
+	for _, cmd := range []string{
+		"agy",
+		"agy --resume",
+		"/opt/tools/bin/agy --resume",
+		"./agy",
+		"  /opt/tools/bin/agy",
+	} {
 		t.Run(cmd, func(t *testing.T) {
 			h := newHarness(t, nil)
 			h.engine.OnCommandStart(h.id, cmd)
@@ -95,7 +103,15 @@ func TestAgyBackgroundCompletionReturnsIdle(t *testing.T) {
 }
 
 func TestAgySimilarCommandsNotRecognized(t *testing.T) {
-	for _, cmd := range []string{"agyx", "magy"} {
+	for _, cmd := range []string{
+		"agyx",
+		"magy",
+		"vim /opt/tools/bin/agy",
+		"cat /usr/local/bin/agy",
+		"echo agy",
+		"/opt/tools/bin/magy",
+		"/opt/tools/bin/agyx",
+	} {
 		t.Run(cmd, func(t *testing.T) {
 			h := newHarness(t, nil)
 			h.engine.OnCommandStart(h.id, cmd)
@@ -105,6 +121,51 @@ func TestAgySimilarCommandsNotRecognized(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestAgyPathArgumentInVimRemainsGeneric(t *testing.T) {
+	h := newHarness(t, nil)
+	h.engine.OnCommandStart(h.id, "vim /opt/tools/bin/agy")
+	h.engine.OnForegroundInfo(h.id, ForegroundInfo{Executable: "vim", UsingAlt: true})
+	s := mustSnap(t, h.engine, h.id)
+	if s.AgentID != IDGeneric {
+		t.Fatalf("agent_id = %q, want %q", s.AgentID, IDGeneric)
+	}
+}
+
+func TestAgyLocalManifestWithDifferentIDWinsOverBundled(t *testing.T) {
+	dir := t.TempDir()
+	local := validJSON("antigravity", map[string]any{
+		"display_name": "Local Antigravity",
+		"match": map[string]any{
+			"executables":      []string{"agy"},
+			"command_patterns": []string{"^\\s*(\\S*/)?agy(\\s|$)"},
+		},
+	})
+	if err := os.WriteFile(filepath.Join(dir, "antigravity.json"), local, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	reg := Load(LoadOptions{LocalDir: dir})
+	if len(reg.Errors()) != 0 {
+		t.Fatalf("registry errors: %v", reg.Errors())
+	}
+
+	t.Run("executable", func(t *testing.T) {
+		h := newHarness(t, reg)
+		h.engine.OnForegroundInfo(h.id, ForegroundInfo{Executable: "agy"})
+		s := mustSnap(t, h.engine, h.id)
+		if s.AgentID != "antigravity" {
+			t.Fatalf("agent_id = %q, want antigravity", s.AgentID)
+		}
+	})
+	t.Run("command", func(t *testing.T) {
+		h := newHarness(t, reg)
+		h.engine.OnCommandStart(h.id, "/opt/tools/bin/agy --resume")
+		s := mustSnap(t, h.engine, h.id)
+		if s.AgentID != "antigravity" {
+			t.Fatalf("agent_id = %q, want antigravity", s.AgentID)
+		}
+	})
 }
 
 func TestAgyBackgroundLineDoesNotAffectGeneric(t *testing.T) {

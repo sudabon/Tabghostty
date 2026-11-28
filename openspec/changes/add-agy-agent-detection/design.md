@@ -31,7 +31,7 @@
 
 ### D1. agy 専用のマニフェストを足す（`generic` は変えない）
 
-`manifests/agy.json` を足し、`executables: ["agy"]` と `command_patterns: ["(^|/)agy(\\s|$)"]` で認識する。
+`manifests/agy.json` を足し、`executables: ["agy"]` と `command_patterns: ["^\\s*(\\S*/)?agy(\\s|$)"]`（コマンド先頭の `agy` または `/agy` だけで照合し、`vim /opt/tools/bin/agy` のような引数には当てない）で認識する。また、`identity.go` の同一ランクのタイブレークでは、同梱マニフェストよりローカルマニフェストを優先し、別 ID（例: `antigravity`）で `agy` を定義している既存ローカル設定が上書きされないようにする。
 
 - 代わりの案: `generic` に agy の行のパターンを足す → `generic` はどんな TUI にも当たるので、ほかの TUI の画面に同じ形の行があると `working` になる。また、`generic` は「画面の文言を使わない」という前提で作られている。採らない。
 - 代わりの案: ローカルのマニフェスト（`~/Library/Application Support/Tabghostty/manifests/`）で利用者に定義してもらう → 利用者ごとに設定が要る。同梱のほうがよい。

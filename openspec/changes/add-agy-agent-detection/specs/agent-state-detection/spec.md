@@ -8,7 +8,7 @@ Defines how the daemon recognizes which coding agent runs in a session and decid
 
 ### Requirement: Antigravity CLI recognition
 
-The daemon SHALL identify a session as the agent `agy` (display name `Antigravity`) when the session's foreground process, or one of its ancestors, is an executable named `agy`, or when the session's command line starts with `agy` or a path ending in `/agy` followed by whitespace or the end of the line. Such a session SHALL NOT be identified as `generic`. The `agent_state` frames for the session SHALL carry the agent id `agy`, and the daemon's screen-sourced `notify` frames for it SHALL use the title `Antigravity`.
+The daemon SHALL identify a session as the agent `agy` (display name `Antigravity`) when the session's foreground process, or one of its ancestors, is an executable named `agy`, or when the session's command line starts with `agy` or a path ending in `/agy` followed by whitespace or the end of the line, unless a local manifest matches at the same precedence rank. When a local manifest (even with a different manifest id such as `antigravity`) matches at the same rank as the bundled `agy` manifest, the local manifest SHALL take precedence over the bundled manifest. Such a session SHALL NOT be identified as `generic`. The `agent_state` frames for a session matched by the bundled `agy` manifest SHALL carry the agent id `agy`, and the daemon's screen-sourced `notify` frames for it SHALL use the title `Antigravity`.
 
 #### Scenario: Launched from the shell
 
@@ -25,9 +25,19 @@ The daemon SHALL identify a session as the agent `agy` (display name `Antigravit
 - **WHEN** the session's command is `agyx` or `magy`
 - **THEN** the session is not identified as `agy`
 
+#### Scenario: Path appears as an argument
+
+- **WHEN** the session's command is `vim /opt/tools/bin/agy` with foreground process `vim`
+- **THEN** the session is not identified as `agy` and falls back to `generic`
+
+#### Scenario: Local manifest takes precedence over bundled agy
+
+- **WHEN** a local manifest with id `antigravity` matches executable `agy` and the user runs `agy`
+- **THEN** the session is identified as `antigravity`, not `agy`
+
 ### Requirement: Antigravity CLI background tasks keep the session working
 
-While the bottom 15 rows of an `agy` session's active screen contain a background-task status line, the daemon SHALL report the session as `working`, even when the session produces no output. A background-task status line is a row consisting of a bullet `●`, a start time in brackets as `[HH:MM:SS]`, the task's command, and the word `running` at the end of the row. When no such row remains, or the row no longer ends with `running`, the session SHALL return to `idle` once it has been quiet for the quiescence period (1.5 s by default), and the daemon SHALL then send its `Ready for input` `notify` frame. The same text in the session of any other agent SHALL NOT change that session's state.
+While the bottom 15 rows of an `agy` session's active screen contain a background-task status line, the daemon SHALL report the session as `working`, even when the session produces no output. A background-task status line is a row consisting of a bullet `●`, a start time in brackets as `[HH:MM:SS]`, the task's command, and the word `running` at the end of the row. When no such row remains, or the row no longer ends with `running`, the session SHALL return to `idle` once it has been quiet for the quiescence period (1.5 s by default). When `state.enabled` and `state.notify_on_idle` are both enabled (`state.notify_on_idle` defaults to `false`), the daemon SHALL then send its `Ready for input` `notify` frame; when `state.notify_on_idle` is `false`, no `Ready for input` `notify` frame is sent. The same text in the session of any other agent SHALL NOT change that session's state.
 
 #### Scenario: Waiting for a background command
 
@@ -37,7 +47,7 @@ While the bottom 15 rows of an `agy` session's active screen contain a backgroun
 #### Scenario: Background command finishes
 
 - **WHEN** that row disappears or no longer ends with `running`, and the session then stays quiet for 1.5 s
-- **THEN** its `agent_state` becomes `idle` and one `Ready for input` `notify` frame is sent
+- **THEN** its `agent_state` becomes `idle`, and if `state.enabled` and `state.notify_on_idle` are both `true`, one `Ready for input` `notify` frame is sent (with the default `state.notify_on_idle: false`, no `Ready for input` `notify` frame is sent)
 
 #### Scenario: Other agents are unaffected
 
