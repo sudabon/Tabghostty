@@ -39,6 +39,7 @@ git -C ../webtabinal archive <commit> go.mod go.sum LICENSE cmd internal tests/f
 | `internal/server/ws_binary.go`、`ws_binary_test.go` | バイナリフレーム（phase6 design D3） |
 | `internal/server/testdata/binary_frames.json` | バイナリフレームの基準のバイト列（Go と Swift のテストが同じものを読む） |
 | `internal/server/contract_test.go`、`testdata/probe_unauthorized.http` | トークン無しの `GET /api/config` への応答の記録（`X-Tabghostty-Daemon: 1` を含む。Swift のプローブのテストが、これをデーモンだと認めるかを確かめる） |
+| `internal/server/capabilities.go`、`capabilities_test.go` | デーモンの対応機能一覧（`capabilities()`、`GET /api/capabilities` ハンドラ。`add-capabilities-handshake` design D3・D4） |
 | `tests/fixtures/agents/agy/1.5.19/` | `agy` 1.5.19 の入力フィクスチャ（`case.json`、`metadata.json`、`stream.raw`） |
 | `tests/fixtures/agents/**/screen.txt`、`screen.meta.json` | `make screens` が生成する最終画面（取り込み直した後は `make screens` で作り直す） |
 
@@ -49,11 +50,11 @@ git -C ../webtabinal archive <commit> go.mod go.sum LICENSE cmd internal tests/f
 | `go.mod`、`go.sum` | `go.mitchellh.com/libghostty v0.0.0-20261107144202-b13f277ddcb2` を追加する |
 | `internal/vtscreen/adapter.go` | `Open` を `openCharm` に改名する（ビルドタグで `Open` を選ぶため） |
 | `internal/vtscreen/adapter_test.go` | charmbracelet の内部を調べる 2 つのテストを、ghostty のビルドでは skip する |
-| `internal/server/ws.go` | `clientMsg.Binary`、`wsClient.binary`、attach での記録、replay と output と attach 中の出力のバイナリ送信（replay は 1 MiB ずつ。replay と attach 中の出力は、送信キューが半分まで空くのを待ってから積む）、`send` から `sendBytes` を分ける、`writeClient` でメッセージの種類を選ぶ |
+| `internal/server/ws.go` | `clientMsg.Binary`、`wsClient.binary`、attach での記録、replay と output と attach 中の出力のバイナリ送信（replay は 1 MiB ずつ。replay と attach 中の出力は、送信キューが半分まで空くのを待ってから積む）、`send` から `sendBytes` を分ける、`writeClient` でメッセージの種類を選ぶ、初期同期で `sessions` より前に `hello` を送る |
 | `internal/paths/paths.go` | `AppName` を `"Tabghostty"`、`CLIName` を `"tabghostty-daemon"` に変更（サポートディレクトリ・ログディレクトリを独立化） |
 | `internal/config/config.go`、`config_test.go` | 既定ポートを `8643` に変更し、テストのパス・ポートを更新 |
 | `internal/launchd/launchd.go`、`launchd_test.go` | `Label` を `"com.tabghostty.daemon"` に変更し、テストを更新 |
-| `internal/server/server.go`、`server_test.go`、`image_test.go`、`notify_hook_test.go`、`snapshot_test.go` | 認証 Cookie 名を `"tabghostty_token"` に変更、全レスポンスに `X-Tabghostty-Daemon: 1` ヘッダーを付与し `LoopbackListening` で検証、ヘッダー無し 401（webtabinal 相当）の拒否テストを追加 |
+| `internal/server/server.go`、`server_test.go`、`image_test.go`、`notify_hook_test.go`、`snapshot_test.go` | 認証 Cookie 名を `"tabghostty_token"` に変更、全レスポンスに `X-Tabghostty-Daemon: 1` ヘッダーを付与し `LoopbackListening` で検証、ヘッダー無し 401（webtabinal 相当）の拒否テストを追加、`GET /api/capabilities` のルートを追加 |
 | `internal/integration/`（`inject.go`, `inject_test.go`, `integration.go`, `integration.zsh`, `integration.bash`, `zdot/*`, `bash-inject/bashrc`） | 環境変数・関数名・内部変数接頭辞を `TABGHOSTTY_*` / `__tabghostty_*` / `__tg_*` に分離 |
 | `internal/session/session.go`、`shellenv_test.go`、`shellexit_test.go`、`locale_test.go`、`manager_test.go`、`manager_memo_test.go`、`restore.go` | セッション環境変数を `TABGHOSTTY_SESSION_ID` に変更、`dropForeignShellHooks` で親環境のすべての `WEBTABINAL_*` および `TABGHOSTTY_*` を除去、関連テストを更新 |
 | `internal/agentdetect/registry.go`、`loader_test.go`、`identity.go`、`identity_test.go`、`types.go`、`golden_test.go` | マニフェスト既定ディレクトリのコメント・テストを `Tabghostty` へ更新、同一ランク一致時のローカルマニフェスト優先、`IDAgy` 定数と `golden_test.go` の検証対象追加 |

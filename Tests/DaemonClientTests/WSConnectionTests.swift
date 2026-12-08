@@ -105,6 +105,34 @@ import TerminalCore
         #expect(server.connectCount == 1)
     }
 
+    // 古いアプリ（hello を知らない）でも、実装後（hello を知る）でも、接続が切れず sessions と output が届く。
+    @Test func helloFrameDoesNotDisconnectAndSubsequentFramesArrive() async throws {
+        let server = try MockWebSocketServer(onConnect: { server, connection in
+            server.send(#"{"t":"hello","caps":["feature_a"]}"#, on: connection)
+            server.send(json: Self.sessionsFrame, on: connection)
+            server.send(json: ["t": "output", "sid": "s1", "data": Data("hi".utf8).base64EncodedString()], on: connection)
+        })
+        try await server.start()
+        defer { server.stop() }
+
+        let log = EventLog()
+        let connection = WSConnection(port: server.port, token: token)
+        await connection.start { log.append($0) }
+        defer { Task { await connection.stop() } }
+
+        let expectedOutput = ServerFrame.output(sid: "s1", data: Array("hi".utf8))
+        #expect(await waitUntil { log.frames.contains(expectedOutput) })
+        let sawSessions = log.frames.contains { frame in
+            if case .sessions(let list) = frame { return list.map(\.id) == ["s1"] }
+            return false
+        }
+        #expect(sawSessions)
+        #expect(log.frames.last == expectedOutput)
+        try await Task.sleep(for: .milliseconds(100))
+        #expect(log.count(.disconnected) == 0)
+        #expect(server.connectCount == 1)
+    }
+
     // Scenario: Backoff growth
     @Test func backoffDelaysGrowAndCap() {
         let delays = (0..<8).map { WSConnection.backoffDelay(attempt: $0) }

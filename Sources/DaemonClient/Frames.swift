@@ -145,6 +145,7 @@ public struct AgentStateUpdate: Equatable, Sendable, Decodable {
 
 /// デーモンから届くフレーム。
 public enum ServerFrame: Equatable, Sendable {
+    case hello(caps: Set<String>)
     case sessions([SessionInfo])
     case state(SessionStateUpdate)
     case agentState(AgentStateUpdate)
@@ -161,6 +162,21 @@ public enum ServerFrame: Equatable, Sendable {
 
     /// 読めなかったフレームやセッションを残す（無視はするが、原因を追えるように）。
     private static let log = Logger(subsystem: "com.tabghostty.app", category: "frames")
+
+    private struct HelloBody: Decodable {
+        let caps: [String]
+
+        private enum CodingKeys: String, CodingKey { case caps }
+
+        init(from decoder: Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            guard c.contains(.caps) else {
+                caps = []
+                return
+            }
+            caps = try c.decode([String].self, forKey: .caps)
+        }
+    }
 
     private struct SessionsBody: Decodable {
         let list: [SessionInfo]
@@ -212,6 +228,9 @@ public enum ServerFrame: Equatable, Sendable {
         guard let envelope = try? decoder.decode(Envelope.self, from: data) else { return nil }
         do {
             switch envelope.t {
+            case "hello":
+                let body = try decoder.decode(HelloBody.self, from: data)
+                return .hello(caps: Set(body.caps))
             case "sessions":
                 return .sessions(try decoder.decode(SessionsBody.self, from: data).list)
             case "state":

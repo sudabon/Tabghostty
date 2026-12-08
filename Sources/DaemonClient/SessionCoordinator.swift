@@ -47,6 +47,8 @@ final class ControllerRegistry: Sendable {
 /// - 一覧にあるセッションはすべて attach し、裏のタブも端末を更新し続ける（spec: terminal-session
 ///   「All sessions stay attached」、phase3 design D1）。タブを切り替えても replay はしない。
 /// - `replay` / `output` / `attach_overflow` は、受信ループから直接、そのセッションの `TerminalController` に渡す。
+/// - デーモンの対応機能（`hello` の `caps`）は接続ごとに入れ直す。接続の始まりと終わりで空に戻し、
+///   届いた `hello` を `SessionStore` に反映する（spec: daemon-connection「Capabilities handshake」）。
 /// - `sessions` / `state` / `agent_state` / `notify` は `SessionStore` に反映する。`sessions` を受け取ったら、
 ///   一覧との差分でコントローラを作って attach し、一覧から消えたセッションのコントローラは手放す。
 /// - グリッドのサイズはウィンドウで 1 つ。変わったら全セッションに反映する（spec: terminal-session
@@ -142,9 +144,11 @@ public final class SessionCoordinator {
     nonisolated func handle(_ event: WSConnection.Event) async {
         switch event {
         case .connected:
-            // デーモンは接続の直後に `sessions` を送る。一覧に残っているセッションだけを、そのときに attach し直す
+            // デーモンは接続の直後に `hello`（あれば）と `sessions` を送る。対応機能は接続ごとに空へ戻して受け直し、
+            // 一覧に残っているセッションだけを `sessions` のときに attach し直す
             // （デーモンが再起動して消えたセッションに attach しない）。
             await MainActor.run {
+                self.store.resetCapabilities()
                 self.needsReattach = true
                 self.setConnected(true)
             }
@@ -152,7 +156,10 @@ public final class SessionCoordinator {
             for controller in registry.all {
                 await controller.connectionLost()
             }
-            await MainActor.run { self.setConnected(false) }
+            await MainActor.run {
+                self.store.resetCapabilities()
+                self.setConnected(false)
+            }
         case .rejected(let status):
             await MainActor.run { self.onConnectionRejected?(status) }
         case .frame(let frame):
@@ -173,7 +180,7 @@ public final class SessionCoordinator {
                 await controller.handleAttachOverflow()
             }
             await MainActor.run { self.onTransientMessage?(message) }
-        case .sessions, .state, .agentState, .notify:
+        case .hello, .sessions, .state, .agentState, .notify:
             // 新しく attach するセッションは、次のフレームを処理する前に attach しておく。
             let work = await MainActor.run { self.apply(frame) }
             for controller in work.attach {

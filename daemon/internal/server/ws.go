@@ -123,6 +123,7 @@ func (h *Hub) HandleWS(w http.ResponseWriter, r *http.Request) {
 
 	// initial sync: enqueue snapshot before any deferred live transitions
 	list := h.manager.List()
+	h.sendNow(c, map[string]any{"t": "hello", "caps": h.capabilities()}) // Tabghostty: capabilities.go
 	h.sendNow(c, map[string]any{"t": "sessions", "list": list})
 	for _, info := range list {
 		h.sendNow(c, stateMsg(info))
