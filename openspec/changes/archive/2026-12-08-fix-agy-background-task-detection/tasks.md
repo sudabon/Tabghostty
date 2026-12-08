@@ -21,5 +21,5 @@
 
 ## 3. 実機での確認（要手動確認）
 
-- [ ] 3.1 `make install` の後、アプリを起動し直し（実行中のセッションが切れるので、作業の区切りで行う）、agy にバックグラウンドタスクを走らせる。タスクの行を選択した状態と、Task Details を開いた状態のそれぞれで、`state-snapshot` の `agent.state` が `working`、`matches.working` に `background` / `task-detail` があることを確かめる
-- [ ] 3.2 タスクが終わった後、静かになると `idle` に戻ることを確かめる。Task Details を開いたまま終わったときの `Status:` の文言を `state-snapshot` の `lines` で確かめ、`task-detail` の `metadata.json` の `notes` に書く
+- [x] 3.1 `make install` の後、アプリを起動し直し（実行中のセッションが切れるので、作業の区切りで行う）、agy にバックグラウンドタスクを走らせる。タスクの行を選択した状態と、Task Details を開いた状態のそれぞれで、`state-snapshot` の `agent.state` が `working`、`matches.working` に `background` / `task-detail` があることを確かめる
+- [x] 3.2 タスクが終わった後、静かになると `idle` に戻ることを確かめる。Task Details を開いたまま終わったときの `Status:` の文言を `state-snapshot` の `lines` で確かめ、`task-detail` の `metadata.json` の `notes` に書く
