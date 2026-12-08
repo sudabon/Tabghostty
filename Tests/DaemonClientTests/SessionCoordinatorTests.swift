@@ -39,16 +39,27 @@ final class MockDaemon: @unchecked Sendable {
     let server: MockWebSocketServer
     private let state: OSAllocatedUnfairLock<State>
 
-    convenience init(sessions: [Session], onAttach: @escaping AttachResponder) throws {
-        try self.init(sessions: sessions, onAttachMessages: { sid, count in onAttach(sid, count).map(Message.json) })
+    convenience init(
+        sessions: [Session],
+        helloCaps: (@Sendable (_ connectCount: Int) -> [String]?)? = nil,
+        onAttach: @escaping AttachResponder
+    ) throws {
+        try self.init(sessions: sessions, helloCaps: helloCaps, onAttachMessages: { sid, count in onAttach(sid, count).map(Message.json) })
     }
 
-    init(sessions: [Session], onAttachMessages onAttach: @escaping AttachMessageResponder) throws {
+    init(
+        sessions: [Session],
+        helloCaps: (@Sendable (_ connectCount: Int) -> [String]?)? = nil,
+        onAttachMessages onAttach: @escaping AttachMessageResponder
+    ) throws {
         let state = OSAllocatedUnfairLock(initialState: State())
         state.withLock { $0.sessions = sessions }
         self.state = state
         server = try MockWebSocketServer(
             onConnect: { server, connection in
+                if let caps = helloCaps?(server.connectCount) {
+                    server.send(json: ["t": "hello", "caps": caps], on: connection)
+                }
                 let list = state.withLock { $0.sessions }
                 server.send(json: ["t": "sessions", "list": list.map(\.json)], on: connection)
             },
@@ -437,5 +448,48 @@ final class MockSessionAPI: SessionAPI, @unchecked Sendable {
 
         #expect(await waitUntil { server.handshakeHeaders.count >= 3 })
         #expect(rejections == [401])
+    }
+
+    // spec: daemon-connection「Capabilities handshake」— Scenario: Daemon announces capabilities / Reconnect resets the capabilities
+    @Test func capabilitiesAreAppliedBeforeFirstSessionsAndResetOnReconnectWithoutHello() async throws {
+        let daemon = try MockDaemon(
+            sessions: [MockDaemon.session("s1")],
+            helloCaps: { connectCount in connectCount == 1 ? ["feature_a", "feature_b:1.0.0"] : nil }
+        ) { sid, _ in
+            [MockDaemon.replay(sid, "ok", done: true)]
+        }
+        try await daemon.start()
+        defer { daemon.stop() }
+
+        let coordinator = makeCoordinator(port: daemon.server.port)
+        var capsAtFirstSessions: Set<String>?
+        var capsWhileDisconnected: Set<String>?
+        coordinator.store.onChange = {
+            if coordinator.store.listGeneration == 1, capsAtFirstSessions == nil {
+                capsAtFirstSessions = coordinator.store.capabilities
+            }
+        }
+        coordinator.onConnectionChange = { connected in
+            if !connected {
+                capsWhileDisconnected = coordinator.store.capabilities
+            }
+        }
+        await coordinator.start()
+        defer { Task { await coordinator.stop() } }
+
+        #expect(await waitUntil {
+            await MainActor.run { coordinator.store.listGeneration == 1 }
+        })
+        #expect(capsAtFirstSessions == ["feature_a", "feature_b:1.0.0"])
+        #expect(coordinator.store.capabilities == ["feature_a", "feature_b:1.0.0"])
+        #expect(coordinator.store.sessions.map(\.id) == ["s1"])
+
+        daemon.server.dropAll()
+        #expect(await waitUntil {
+            await MainActor.run { daemon.server.connectCount == 2 && coordinator.store.listGeneration == 2 && coordinator.isConnected }
+        })
+        #expect(capsWhileDisconnected == [])
+        #expect(coordinator.store.capabilities.isEmpty)
+        #expect(coordinator.store.sessions.map(\.id) == ["s1"])
     }
 }

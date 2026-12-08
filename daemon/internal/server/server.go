@@ -197,6 +197,7 @@ func (s *Server) routes(static http.Handler) {
 	s.mux.HandleFunc("POST /api/sessions/{id}/images", s.handleSessionImage)
 	s.mux.HandleFunc("GET /api/config", s.handleGetConfig)
 	s.mux.HandleFunc("PATCH /api/config", s.handlePatchConfig)
+	s.mux.HandleFunc("GET /api/capabilities", s.handleGetCapabilities) // Tabghostty: capabilities.go
 	s.mux.HandleFunc("GET /api/ws", s.hub.HandleWS)
 	if static != nil {
 		s.mux.Handle("/", static)

@@ -208,4 +208,76 @@ import Testing
         store.apply(frame(#"{"t":"sessions","list":[{"id":"a","notifications_muted":false},{"id":"b","notifications_muted":true}]}"#))
         #expect(store.sessions.map(\.notificationsMuted) == [false, true])
     }
+
+    // MARK: - Capabilities handshake（spec: daemon-connection「Capabilities handshake」）
+
+    @Test func helloFrameDecodesCapsMissingAsEmptyAndMalformedAsUnknown() {
+        #expect(
+            ServerFrame.decode(Data(#"{"t":"hello","caps":["feature_a","feature_b:1.0.0"]}"#.utf8))
+                == .hello(caps: ["feature_a", "feature_b:1.0.0"])
+        )
+        #expect(
+            ServerFrame.decode(Data(#"{"t":"hello"}"#.utf8))
+                == .hello(caps: [])
+        )
+        #expect(
+            ServerFrame.decode(Data(#"{"t":"hello","caps":"not-an-array"}"#.utf8))
+                == .unknown(type: "hello")
+        )
+        #expect(
+            ServerFrame.decode(Data(#"{"t":"hello","caps":[1,2]}"#.utf8))
+                == .unknown(type: "hello")
+        )
+        #expect(
+            ServerFrame.decode(Data(#"{"t":"hello","caps":null}"#.utf8))
+                == .unknown(type: "hello")
+        )
+    }
+
+    @Test func sessionsWithoutHelloLeavesCapabilitiesEmpty() {
+        let store = SessionStore()
+        store.apply(sessions(["a", "b"]))
+        #expect(store.sessions.map(\.id) == ["a", "b"])
+        #expect(store.capabilities.isEmpty)
+    }
+
+    @Test func helloReplacesCapabilitiesAndResetClearsThemWithOnChangeOnlyOnChange() {
+        let store = SessionStore()
+        var changes = 0
+        store.onChange = { changes += 1 }
+
+        // 初期状態は空。空への置き換えや空のリセットでは onChange を呼ばない。
+        store.apply(.hello(caps: []))
+        store.resetCapabilities()
+        #expect(store.capabilities.isEmpty)
+        #expect(changes == 0)
+
+        // hello → sessions で値が入る。
+        store.apply(.hello(caps: ["feature_a", "feature_b:1.0.0"]))
+        #expect(store.capabilities == ["feature_a", "feature_b:1.0.0"])
+        #expect(changes == 1)
+
+        // 同じ値の hello では onChange を呼ばない。
+        store.apply(.hello(caps: ["feature_a", "feature_b:1.0.0"]))
+        #expect(changes == 1)
+
+        store.apply(sessions(["s1"]))
+        #expect(store.sessions.map(\.id) == ["s1"])
+        #expect(store.capabilities == ["feature_a", "feature_b:1.0.0"])
+        #expect(changes == 2)
+
+        // 2 回目の hello で置き換わる。
+        store.apply(.hello(caps: ["feature_c"]))
+        #expect(store.capabilities == ["feature_c"])
+        #expect(changes == 3)
+
+        // resetCapabilities() で空に戻る。
+        store.resetCapabilities()
+        #expect(store.capabilities.isEmpty)
+        #expect(changes == 4)
+
+        // すでに空なら resetCapabilities() は onChange を呼ばない。
+        store.resetCapabilities()
+        #expect(changes == 4)
+    }
 }

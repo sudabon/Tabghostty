@@ -26,8 +26,8 @@ public enum SessionEvent: Equatable, Sendable {
     }
 }
 
-/// セッション一覧とアクティブセッション（spec: daemon-connection「Session list synchronization」、
-/// spec: tab-operations「Active session selection」）。
+/// セッション一覧・アクティブセッション・接続中のデーモンの対応機能（spec: daemon-connection
+/// 「Session list synchronization」「Capabilities handshake」、spec: tab-operations「Active session selection」）。
 ///
 /// アクティブセッションはこのクライアントだけのもので、ほかのクライアントには影響しない。
 @MainActor
@@ -42,8 +42,10 @@ public final class SessionStore {
     public private(set) var hasReceivedSessions = false
     /// `sessions` フレームを受け取るたびに増える（再接続の後に、新しい一覧が届いたかを見分ける）。
     public private(set) var listGeneration = 0
+    /// 現在の接続でデーモンが宣言した対応機能（`hello` を受け取る前や切断中は空）。
+    public private(set) var capabilities: Set<String> = []
 
-    /// 一覧かアクティブセッションが変わったときに呼ぶ。
+    /// 一覧・アクティブセッション・対応機能が変わったときに呼ぶ。
     public var onChange: (() -> Void)?
     /// 通知の対象になるイベントが起きたときに呼ぶ（`onChange` の後）。
     public var onEvent: ((SessionEvent) -> Void)?
@@ -56,10 +58,13 @@ public final class SessionStore {
         return sessions.first { $0.id == activeSessionID }
     }
 
-    /// `sessions` / `state` / `agent_state` / `notify` フレームを反映する。ほかの種類は無視する。
+    /// `hello` / `sessions` / `state` / `agent_state` / `notify` フレームを反映する。ほかの種類は無視する。
     public func apply(_ frame: ServerFrame) {
         var event: SessionEvent?
         switch frame {
+        case .hello(let caps):
+            guard capabilities != caps else { return }
+            capabilities = caps
         case .sessions(let list):
             // 一覧は丸ごと置き換える。
             sessions = list
@@ -98,6 +103,13 @@ public final class SessionStore {
         if let event {
             onEvent?(event)
         }
+    }
+
+    /// 現在の接続の対応機能を空に戻す（接続の始まりと終わりで呼ぶ）。
+    public func resetCapabilities() {
+        guard !capabilities.isEmpty else { return }
+        capabilities.removeAll()
+        onChange?()
     }
 
     /// セッションの `notifications_muted` をこのクライアントの中だけで変える（楽観的な更新と、失敗したときの取り消し）。
