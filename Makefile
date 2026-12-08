@@ -47,11 +47,12 @@ install: app
 
 # 同梱するデーモン（daemon/。phase6 design D7）は、Vendor/ の libghostty-vt に cgo でリンクする。
 # pkg-config の代わりに daemon/scripts/pkg-config を使う（pkg-config も Zig も要らない）。
-# Go のビルドキャッシュは、cgo のヘッダーやライブラリ（Vendor/ の libghostty-vt）の変化に気づかない。
-# 検証済みの libghostty-vt の SHA-256 を CGO_CFLAGS に入れて、キャッシュのキーに含める（版を上げたら cgo の部分を作り直す）。
+# Go のビルドキャッシュは、cgo のヘッダーやライブラリ（Vendor/ の libghostty-vt）の変化に気づかない（pkg-config の出力はキャッシュのキーに入らない）。
+# 検証済みの libghostty-vt の SHA-256 と Vendor/ の場所を CGO_CFLAGS に入れて、キャッシュのキーに含める
+# （版を上げたときと、別の場所のチェックアウトでビルドしたときに cgo の部分を作り直す。場所を入れないと、消したチェックアウトの -L を使い回してリンクに失敗する）。
 LIBGHOSTTY_VERIFIED := $(shell cat $(VENDOR_XCFRAMEWORK)/.tabghostty-verified 2>/dev/null | awk '{print $$2}')
 DAEMON_GO_ENV := PKG_CONFIG=$(CURDIR)/daemon/scripts/pkg-config CGO_ENABLED=1 \
-	CGO_CFLAGS="-g -O2 -DTABGHOSTTY_LIBGHOSTTY_SHA256=$(LIBGHOSTTY_VERIFIED)"
+	CGO_CFLAGS="-g -O2 -DTABGHOSTTY_LIBGHOSTTY_SHA256=$(LIBGHOSTTY_VERIFIED) -DTABGHOSTTY_LIBGHOSTTY_DIR=$(CURDIR)/$(VENDOR_XCFRAMEWORK)"
 
 ## 同梱するデーモンを daemon/ から ghostty タグでビルドする（daemon/bin/tabghostty-daemon）
 daemon: check-deps

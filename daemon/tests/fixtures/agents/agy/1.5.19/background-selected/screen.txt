@@ -1,0 +1,30 @@
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+● Ran 2 commands (go test -tags integration ./internal/persistence/...)
+○ Running (go test -tags perf ./internal/persistence/...) (ctrl+o to expand)
+
+  Running the persistence perf tests. Waiting for them to finish.
+
+────────────────────────────────────────────────────────────────────────────────
+>
+────────────────────────────────────────────────────────────────────────────────
+> ● [10:51:34] go test -tags perf ./internal/persistence/... running
+────────────────────────────────────────────────────────────────────────────────
+Model: Gemini 4 Neon | Thinking: high | 5h: 58.1% | Reset: 3hr 5m
+
+
+
+
+

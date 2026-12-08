@@ -1,4 +1,4 @@
 repository: tabghostty daemon/（フィクスチャのもとは webtabinal。daemon/UPSTREAM.md）
 path: daemon/tests/fixtures/agents
-commit: b5394719110146aff278a1f532dde326e4b1bf05-dirty
-reference_screens: 24
+commit: 465abf838554428109084de473008096254385fb-dirty
+reference_screens: 26

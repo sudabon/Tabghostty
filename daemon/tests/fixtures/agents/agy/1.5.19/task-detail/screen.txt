@@ -1,0 +1,30 @@
+
+
+
+○ Running (go test -tags perf ./internal/persistence/...) (ctrl+o to expand)
+
+  Running the persistence perf tests. Waiting for them to finish.
+
+────────────────────────────────────────────────────────────────────────────────
+>
+────────────────────────────────────────────────────────────────────────────────
+Task Details
+
+Command: go test -tags perf ./internal/persistence/...
+Status:  ● running
+Type:    Agent
+Started: 2026-11-29 10:51:34
+
+──────────────────────────────
+Output
+
+(no output)
+
+
+  ↑/↓ scroll · pgup/pgdown page · ctrl+end bottom · ctrl+home top · esc back
+Model: Gemini 4 Neon | Thinking: high | 5h: 58.1% | Reset: 3hr 5m
+
+
+
+
+

@@ -7,12 +7,13 @@
     "command_patterns": ["^\\s*(\\S*/)?agy(\\s|$)"]
   },
   "screen": {
-    "bottom_lines": 15,
+    "bottom_lines": 30,
     "buffer": "active",
     "states": {
       "blocked": [],
       "working": [
-        {"id": "background", "pattern": "^\\s*●\\s+\\[[0-9]{2}:[0-9]{2}:[0-9]{2}\\]\\s+\\S.*\\srunning$"}
+        {"id": "background", "pattern": "^\\s*(>\\s+)?●\\s+\\[[0-9]{2}:[0-9]{2}:[0-9]{2}\\]\\s+\\S.*\\srunning$"},
+        {"id": "task-detail", "pattern": "^\\s*Status:\\s+●\\s+running$"}
       ],
       "idle": []
     }
@@ -27,5 +28,5 @@
   "activity_window_ms": 1000,
   "activity_min_bytes": 32,
   "verified_against": ["1.5.19"],
-  "notes": "Verified against agy 1.5.19 using synthetic reconstructions in tests/fixtures/agents/agy/1.5.19. Approval prompts (blocked) and notification OSCs (osc_authoritative) are unverified and disabled."
+  "notes": "Verified against agy 1.5.19 using synthetic reconstructions in tests/fixtures/agents/agy/1.5.19. Background tasks are working while their row ends with 'running', including the selected row ('> ● [HH:MM:SS] ... running') and the task details panel ('Status:  ● running'). bottom_lines is 30 because the Status row sits 12 rows above the status bar and agy leaves up to 5 blank rows below it. Approval prompts (blocked), notification OSCs (osc_authoritative), long task output that scrolls the Status row away, and the multi-task summary row are unverified."
 }
