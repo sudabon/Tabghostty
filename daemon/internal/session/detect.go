@@ -71,6 +71,24 @@ func (m *Manager) ApplyStateConfig(st config.StateConfig) {
 		Quiescence:  time.Duration(st.QuiescenceMs) * time.Millisecond,
 		BottomLines: st.BottomLines,
 	})
+	// Tabghostty: add-program-status. Turning program status (or detection)
+	// off removes every record and hands each session back to inference.
+	if !st.Enabled || !st.ProgramStatus {
+		for _, s := range m.liveSessions() {
+			s.ProgramStatus().Reset()
+			e.OnProgramStatus(s.ID, nil)
+		}
+	}
+}
+
+func (m *Manager) liveSessions() []*Session {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	out := make([]*Session, 0, len(m.sessions))
+	for _, s := range m.sessions {
+		out = append(out, s)
+	}
+	return out
 }
 
 func (m *Manager) currentEngine() *agentdetect.Engine {
@@ -134,6 +152,31 @@ func (m *Manager) observeEvent(s *Session, ev osc.Event) {
 	e := m.currentEngine()
 	if e == nil {
 		return
+	}
+	// Tabghostty: add-program-status. The records are updated first; for the
+	// shell's own events the detector takes the new status silently and the
+	// existing call below recomputes once, so no in-between state is sent.
+	store := s.ProgramStatus()
+	switch ev.Kind {
+	case osc.EventProgramStatus:
+		if ev.Program != nil {
+			store.Apply(*ev.Program)
+			e.OnProgramStatus(s.ID, store.Aggregate())
+		}
+		return
+	case osc.EventTerminalReset:
+		store.OnReset()
+		e.OnProgramStatus(s.ID, store.Aggregate())
+		return
+	case osc.EventCmdStart:
+		store.OnCommandStart()
+		e.SetProgramStatus(s.ID, store.Aggregate())
+	case osc.EventCmdEnd:
+		store.OnCommandEnd()
+		e.SetProgramStatus(s.ID, store.Aggregate())
+	case osc.EventPrompt:
+		store.OnPrompt()
+		e.SetProgramStatus(s.ID, store.Aggregate())
 	}
 	switch ev.Kind {
 	case osc.EventCmdStart:

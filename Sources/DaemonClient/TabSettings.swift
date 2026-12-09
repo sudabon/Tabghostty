@@ -89,6 +89,8 @@ public struct StateSettings: Equatable, Sendable {
     public var bottomLines = 15
     public var notifyOnBlocked = true
     public var notifyOnIdle = false
+    /// `state.notify_on_done`（申告の完了・失敗の通知。add-program-status）。無ければ true。
+    public var notifyOnDone = true
     public var manifestDir = ""
 
     public init(
@@ -98,6 +100,7 @@ public struct StateSettings: Equatable, Sendable {
         bottomLines: Int = 15,
         notifyOnBlocked: Bool = true,
         notifyOnIdle: Bool = false,
+        notifyOnDone: Bool = true,
         manifestDir: String = ""
     ) {
         self.enabled = enabled
@@ -106,6 +109,7 @@ public struct StateSettings: Equatable, Sendable {
         self.bottomLines = bottomLines
         self.notifyOnBlocked = notifyOnBlocked
         self.notifyOnIdle = notifyOnIdle
+        self.notifyOnDone = notifyOnDone
         self.manifestDir = manifestDir
     }
 
@@ -116,6 +120,7 @@ public struct StateSettings: Equatable, Sendable {
         if let value = Self.int(json["bottom_lines"]) { bottomLines = value }
         if let value = DisplaySettings.bool(json["notify_on_blocked"]) { notifyOnBlocked = value }
         if let value = DisplaySettings.bool(json["notify_on_idle"]) { notifyOnIdle = value }
+        if let value = DisplaySettings.bool(json["notify_on_done"]) { notifyOnDone = value }
         if let value = json["manifest_dir"] as? String { manifestDir = value }
     }
 
@@ -237,6 +242,8 @@ public struct ConfigPatch: Equatable, Sendable, Encodable {
         public var enabled: Bool?
         public var notifyOnBlocked: Bool?
         public var notifyOnIdle: Bool?
+        /// `notify_on_done`（add-program-status）。
+        public var notifyOnDone: Bool?
         public var debounceMs: Int?
         public var quiescenceMs: Int?
         public var bottomLines: Int?
@@ -246,6 +253,7 @@ public struct ConfigPatch: Equatable, Sendable, Encodable {
             enabled: Bool? = nil,
             notifyOnBlocked: Bool? = nil,
             notifyOnIdle: Bool? = nil,
+            notifyOnDone: Bool? = nil,
             debounceMs: Int? = nil,
             quiescenceMs: Int? = nil,
             bottomLines: Int? = nil,
@@ -254,6 +262,7 @@ public struct ConfigPatch: Equatable, Sendable, Encodable {
             self.enabled = enabled
             self.notifyOnBlocked = notifyOnBlocked
             self.notifyOnIdle = notifyOnIdle
+            self.notifyOnDone = notifyOnDone
             self.debounceMs = debounceMs
             self.quiescenceMs = quiescenceMs
             self.bottomLines = bottomLines
@@ -264,6 +273,7 @@ public struct ConfigPatch: Equatable, Sendable, Encodable {
             case enabled
             case notifyOnBlocked = "notify_on_blocked"
             case notifyOnIdle = "notify_on_idle"
+            case notifyOnDone = "notify_on_done"
             case debounceMs = "debounce_ms"
             case quiescenceMs = "quiescence_ms"
             case bottomLines = "bottom_lines"
@@ -345,6 +355,7 @@ public struct ConfigPatch: Equatable, Sendable, Encodable {
             if state.enabled != nil { keys.insert(.stateEnabled) }
             if state.notifyOnBlocked != nil { keys.insert(.stateNotifyOnBlocked) }
             if state.notifyOnIdle != nil { keys.insert(.stateNotifyOnIdle) }
+            if state.notifyOnDone != nil { keys.insert(.stateNotifyOnDone) }
             if state.debounceMs != nil { keys.insert(.stateDebounceMs) }
             if state.quiescenceMs != nil { keys.insert(.stateQuiescenceMs) }
             if state.bottomLines != nil { keys.insert(.stateBottomLines) }
@@ -370,6 +381,7 @@ public struct ConfigPatch: Equatable, Sendable, Encodable {
             if let value = state.enabled { settings.state.enabled = value }
             if let value = state.notifyOnBlocked { settings.state.notifyOnBlocked = value }
             if let value = state.notifyOnIdle { settings.state.notifyOnIdle = value }
+            if let value = state.notifyOnDone { settings.state.notifyOnDone = value }
             if let value = state.debounceMs { settings.state.debounceMs = value }
             if let value = state.quiescenceMs { settings.state.quiescenceMs = value }
             if let value = state.bottomLines { settings.state.bottomLines = value }

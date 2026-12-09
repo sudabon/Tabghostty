@@ -41,6 +41,7 @@ func Entries(observed []Observed, overrides map[string]string, now time.Time) []
 			Memo:   o.Memo,
 			Agent:  o.Agent,
 			SeenAt: now,
+			Kind:   KindAgent,
 		})
 	}
 	return out

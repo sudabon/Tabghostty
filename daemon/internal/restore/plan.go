@@ -72,6 +72,17 @@ func BuildPlan(snap Snapshot, cfg config.RestoreConfig, opts PlanOpts) Plan {
 	// will execute the command.
 	autorunTaken := make(map[string]bool, len(entries))
 	for _, entry := range entries {
+		// Agent entries are the only kind this daemon knows how to restore. An
+		// entry without a kind is an agent entry, as Load reads it. Argv is not
+		// read here: nothing types a recorded command until a trust check for
+		// it exists, so every agent entry resumes with the resolved command.
+		if entry.Kind != "" && entry.Kind != KindAgent {
+			plan.Skips = append(plan.Skips, Skip{
+				Entry:  entry,
+				Reason: fmt.Sprintf("kind %q is not restored", entry.Kind),
+			})
+			continue
+		}
 		resolution := ResolveCommand(entry.Agent, cfg.Commands)
 		if !resolution.OK {
 			plan.Skips = append(plan.Skips, Skip{Entry: entry, Reason: resolution.Reason})

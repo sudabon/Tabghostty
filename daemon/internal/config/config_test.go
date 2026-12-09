@@ -839,3 +839,85 @@ func storeWithConfig(t *testing.T, raw string) *Store {
 	}
 	return store
 }
+
+// Tabghostty: add-program-status — program-status「Program status settings」.
+
+func writeTestConfig(t *testing.T, body string) {
+	t.Helper()
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	support := filepath.Join(home, "Library", "Application Support", "Tabghostty")
+	if err := os.MkdirAll(support, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(support, "config.json"), []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestProgramStatusSettingsDefaultToTrue(t *testing.T) {
+	d := Defaults().State
+	if !d.ProgramStatus || !d.NotifyOnDone {
+		t.Fatalf("Defaults().State = %+v, want program_status and notify_on_done true", d)
+	}
+}
+
+func TestConfigWithoutProgramStatusKeysGetsTrue(t *testing.T) {
+	writeTestConfig(t, `{"state":{"enabled":true,"notify_on_blocked":false}}`)
+	store, err := LoadOrCreate()
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := store.Public().State
+	if !got.ProgramStatus || !got.NotifyOnDone {
+		t.Fatalf("state = %+v, want missing program_status and notify_on_done to be true", got)
+	}
+	if got.NotifyOnBlocked {
+		t.Fatalf("state = %+v, explicit notify_on_blocked=false was lost", got)
+	}
+}
+
+func TestExplicitProgramStatusFalseSurvivesLoadAndPatch(t *testing.T) {
+	writeTestConfig(t, `{"state":{"program_status":false,"notify_on_done":false}}`)
+	store, err := LoadOrCreate()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := store.Public().State; got.ProgramStatus || got.NotifyOnDone {
+		t.Fatalf("loaded state = %+v, want explicit false kept", got)
+	}
+
+	got, err := store.Patch(map[string]any{"state": map[string]any{"debounce_ms": 200}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.State.ProgramStatus || got.State.NotifyOnDone {
+		t.Fatalf("patched state = %+v, want explicit false kept", got.State)
+	}
+
+	reloaded, err := LoadOrCreate()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := reloaded.Public().State; got.ProgramStatus || got.NotifyOnDone || got.DebounceMs != 200 {
+		t.Fatalf("reloaded state = %+v, want explicit false kept after saving", got)
+	}
+}
+
+func TestPatchProgramStatusSettings(t *testing.T) {
+	store := newTestStore(t)
+	got, err := store.Patch(map[string]any{"state": map[string]any{"notify_on_done": false}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.State.NotifyOnDone || !got.State.ProgramStatus {
+		t.Fatalf("state = %+v, want only notify_on_done turned off", got.State)
+	}
+	got, err = store.Patch(map[string]any{"state": map[string]any{"program_status": false, "notify_on_done": true}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.State.ProgramStatus || !got.State.NotifyOnDone {
+		t.Fatalf("state = %+v, want program_status off and notify_on_done on", got.State)
+	}
+}

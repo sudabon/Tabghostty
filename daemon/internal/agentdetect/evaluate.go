@@ -11,13 +11,34 @@ type patternHit struct {
 }
 
 func (d *Detector) recomputeLocked(now time.Time) (bool, Snapshot) {
-	prevID, prevState, prevSince := d.identity, d.state, d.since
+	prev := d.observedLocked()
+	prevID, prevState := d.identity, d.state
+	if d.program != nil {
+		// Tabghostty: add-program-status. The program's own report wins over
+		// every screen, activity, and OSC 9/99/777 observation.
+		d.applied = d.program
+		d.state = State(d.program.State)
+		d.signal = SignalProgram
+		d.detail = ""
+		if d.state == StateBlocked {
+			d.detail = d.program.Kind
+		}
+		d.pendingOSC = 0
+		return d.finishLocked(now, prev)
+	}
+	d.applied = nil
+	if prev.signal == SignalProgram {
+		// The program status has just gone: infer from the screen as if the
+		// session had never reported, rather than carrying its state over.
+		prevState = StateNone
+		d.detail = ""
+	}
 	if d.identity == "" {
 		d.state = StateNone
 		d.signal = SignalNone
 		d.detail = ""
 		d.pendingOSC = 0
-		return d.finishLocked(now, prevID, prevState, prevSince)
+		return d.finishLocked(now, prev)
 	}
 
 	man := d.currentManifestLocked()
@@ -27,7 +48,7 @@ func (d *Detector) recomputeLocked(now time.Time) (bool, Snapshot) {
 		d.signal = SignalNone
 		d.detail = ""
 		d.pendingOSC = 0
-		return d.finishLocked(now, prevID, prevState, prevSince)
+		return d.finishLocked(now, prev)
 	}
 
 	blocked, blockDetail := d.blockedEvidence(man)
@@ -65,17 +86,60 @@ func (d *Detector) recomputeLocked(now time.Time) (bool, Snapshot) {
 		}
 	}
 	d.pendingOSC = 0
-	return d.finishLocked(now, prevID, prevState, prevSince)
+	return d.finishLocked(now, prev)
 }
 
-func (d *Detector) finishLocked(now time.Time, prevID string, prevState State, prevSince time.Time) (bool, Snapshot) {
-	changed := prevID != d.identity || prevState != d.state
-	if !changed {
-		d.since = prevSince
-	} else {
-		d.since = now
+// observed is what a recomputation compares against to decide whether to
+// notify.
+type observed struct {
+	agentID  string
+	state    State
+	since    time.Time
+	signal   Signal
+	detail   string
+	message  string
+	progress *int
+}
+
+func (d *Detector) observedLocked() observed {
+	snap := d.snapshotLocked()
+	return observed{
+		agentID:  snap.AgentID,
+		state:    snap.State,
+		since:    d.since,
+		signal:   d.signal,
+		detail:   snap.Detail,
+		message:  snap.Message,
+		progress: snap.Progress,
 	}
-	return changed, d.snapshotLocked()
+}
+
+// finishLocked decides whether the recomputation changed what subscribers
+// see. A change of agent or state moves since. While the state comes from a
+// program status (before or after), a change of signal, detail, message, or
+// progress also notifies, keeping since; sessions that never report notify
+// exactly as before.
+func (d *Detector) finishLocked(now time.Time, prev observed) (bool, Snapshot) {
+	moved := prev.agentID != d.agentIDLocked() || prev.state != d.state
+	if moved {
+		d.since = now
+	} else {
+		d.since = prev.since
+	}
+	snap := d.snapshotLocked()
+	changed := moved
+	if !changed && (prev.signal == SignalProgram || d.signal == SignalProgram) {
+		changed = prev.signal != d.signal || prev.detail != d.detail ||
+			prev.message != snap.Message || !sameProgress(prev.progress, snap.Progress)
+	}
+	return changed, snap
+}
+
+func sameProgress(a, b *int) bool {
+	if a == nil || b == nil {
+		return a == b
+	}
+	return *a == *b
 }
 
 func (d *Detector) blockedEvidence(man *CompiledManifest) (bool, string) {

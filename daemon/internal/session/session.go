@@ -21,6 +21,7 @@ import (
 	"github.com/sudabon/webtabinal/internal/integration"
 	"github.com/sudabon/webtabinal/internal/osc"
 	"github.com/sudabon/webtabinal/internal/paths"
+	"github.com/sudabon/webtabinal/internal/programstatus"
 	"github.com/sudabon/webtabinal/internal/vtscreen"
 )
 
@@ -78,6 +79,12 @@ type Session struct {
 
 	colorQueries map[int]int
 	palette      osc.Palette
+
+	// programStatusEnabled reports whether Program Status (OSC 7501) is on;
+	// nil means on. Tabghostty: add-program-status.
+	programStatusEnabled func() bool
+	// programs holds the session's program status records.
+	programs *programstatus.Store
 }
 
 type Info struct {
@@ -98,6 +105,10 @@ type Info struct {
 	AgentStateSince    string `json:"agent_state_since"`
 	AgentStateSignal   string `json:"agent_state_signal"`
 	AgentStateDetail   string `json:"agent_state_detail,omitempty"`
+	// AgentStateMessage and AgentStateProgress carry the program status's
+	// msg and progress. Tabghostty: add-program-status.
+	AgentStateMessage  string `json:"agent_state_message,omitempty"`
+	AgentStateProgress *int   `json:"agent_state_progress,omitempty"`
 }
 
 const MaxMemoRunes = 30
@@ -172,6 +183,9 @@ type CreateOpts struct {
 	Logger          *log.Logger
 	Palette         osc.Palette
 	ScreenFactory   vtscreen.Factory
+	// ProgramStatusEnabled reports whether the session answers OSC 7501
+	// support queries and passes reports on; nil means always.
+	ProgramStatusEnabled func() bool
 }
 
 func Create(opts CreateOpts) (*Session, error) {
@@ -241,6 +255,9 @@ func Create(opts CreateOpts) (*Session, error) {
 		readDone: make(chan struct{}),
 		palette:  opts.Palette,
 		screen:   openScreen(opts.ScreenFactory, int(opts.Cols), int(opts.Rows), opts.Logger, id),
+
+		programStatusEnabled: opts.ProgramStatusEnabled,
+		programs:             programstatus.NewStore(),
 	}
 
 	go s.readLoop()
@@ -361,9 +378,28 @@ func (s *Session) closeReadDone() {
 
 func (s *Session) handleEvents(events []osc.Event) {
 	for _, ev := range events {
-		if ev.Kind == osc.EventColorQuery {
+		switch ev.Kind {
+		case osc.EventColorQuery:
 			s.replyColorQueries(ev.ColorIndexes)
 			continue
+		case osc.EventProgramStatusQuery:
+			// Answered before the chunk reaches any client, so the reply
+			// beats the client's answer to a later `CSI c`.
+			if s.programStatusOn() {
+				s.logProgramStatus("query answered")
+				s.writePTY(osc.ProgramStatusReply)
+			}
+			continue
+		case osc.EventProgramStatusRejected:
+			if s.programStatusOn() {
+				s.logProgramStatus("report ignored: " + ev.Reject)
+			}
+			continue
+		case osc.EventProgramStatus:
+			if !s.programStatusOn() {
+				continue
+			}
+			s.logProgramStatus(describeProgramReport(ev.Program))
 		}
 		s.applyEvent(ev)
 		if s.onEvent != nil {
@@ -377,6 +413,11 @@ func (s *Session) replyColorQueries(ids []int) {
 	if len(report) == 0 {
 		return
 	}
+	s.writePTY(report)
+}
+
+// writePTY writes a terminal reply from the daemon itself.
+func (s *Session) writePTY(data []byte) {
 	s.mu.Lock()
 	ptmx := s.pty
 	closed := s.closed
@@ -384,7 +425,41 @@ func (s *Session) replyColorQueries(ids []int) {
 	if closed || ptmx == nil {
 		return
 	}
-	_, _ = ptmx.Write(report)
+	_, _ = ptmx.Write(data)
+}
+
+// ProgramStatus returns the session's program status records.
+func (s *Session) ProgramStatus() *programstatus.Store {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.programs == nil {
+		s.programs = programstatus.NewStore()
+	}
+	return s.programs
+}
+
+func (s *Session) programStatusOn() bool {
+	return s.programStatusEnabled == nil || s.programStatusEnabled()
+}
+
+// logProgramStatus records Program Status traffic (design D10). Callers pass
+// only metadata: message and title text never reach the log.
+func (s *Session) logProgramStatus(what string) {
+	if s.logger != nil {
+		s.logger.Printf("session %s program status: %s", s.ID, what)
+	}
+}
+
+func describeProgramReport(r *osc.ProgramReport) string {
+	if r == nil {
+		return "report"
+	}
+	progress := "-"
+	if r.Progress != nil {
+		progress = fmt.Sprint(*r.Progress)
+	}
+	return fmt.Sprintf("report state=%s id=%q app=%q kind=%q progress=%s msg_len=%d title_len=%d",
+		r.State, r.ID, r.App, r.Kind, progress, len(r.Msg), len(r.Title))
 }
 
 func shellEnv(id string, p osc.Palette) []string {

@@ -18,6 +18,15 @@ const (
 	EventNotify
 	EventColorQuery
 	EventShellExit
+	// Tabghostty: add-program-status. A valid OSC 7501 report.
+	EventProgramStatus
+	// EventProgramStatusQuery is the OSC 7501 support query `7501;?`.
+	EventProgramStatusQuery
+	// EventProgramStatusRejected is an OSC 7501 report the protocol says to
+	// ignore whole; Reject says why. It exists only for the daemon log.
+	EventProgramStatusRejected
+	// EventTerminalReset is a full reset (RIS, `ESC c`) outside any OSC.
+	EventTerminalReset
 )
 
 type Event struct {
@@ -29,12 +38,20 @@ type Event struct {
 	Body         string
 	ColorIndexes []int
 	OSC          int
+	// Program is the report of an EventProgramStatus.
+	Program *ProgramReport
+	// Reject is why an EventProgramStatusRejected report was ignored.
+	Reject string
 }
 
 // Parser scans a byte stream for OSC sequences and returns events.
 // It does not strip sequences; callers forward original bytes unchanged.
 type Parser struct {
 	buf []byte
+	// scanned counts the leading bytes of buf, outside any OSC, that have
+	// already been checked for RIS. The tail kept between calls is scanned
+	// again for an OSC start, so without this a reset would be reported twice.
+	scanned int
 }
 
 func (p *Parser) Feed(data []byte) []Event {
@@ -43,14 +60,20 @@ func (p *Parser) Feed(data []byte) []Event {
 	for {
 		start := indexOSC(p.buf)
 		if start < 0 {
+			events = p.scanResets(events, len(p.buf))
 			if len(p.buf) > 8192 {
-				p.buf = append([]byte(nil), p.buf[len(p.buf)-4096:]...)
+				drop := len(p.buf) - 4096
+				p.buf = append([]byte(nil), p.buf[drop:]...)
+				p.scanned = max(p.scanned-drop, 0)
 			}
 			return events
 		}
+		events = p.scanResets(events, start)
 		if start > 0 {
 			p.buf = p.buf[start:]
 		}
+		// buf now starts inside an OSC, whose bytes are never scanned for RIS.
+		p.scanned = 0
 		end := indexOSCEnd(p.buf)
 		if end < 0 {
 			if len(p.buf) > 8192 {
@@ -59,11 +82,33 @@ func (p *Parser) Feed(data []byte) []Event {
 			return events
 		}
 		payload := string(p.buf[2:end]) // after ESC ]
-		p.buf = p.buf[end+termLen(p.buf[end:]):]
-		if ev, ok := parseOSC(payload); ok {
+		seqLen := end + termLen(p.buf[end:])
+		p.buf = p.buf[seqLen:]
+		if ev, ok := parseOSC(payload, seqLen); ok {
 			events = append(events, ev)
 		}
 	}
+}
+
+// scanResets reports each `ESC c` that starts in buf[p.scanned:limit], in
+// order. An ESC that is the last byte received so far stays unscanned until
+// the next byte shows whether it starts a reset.
+func (p *Parser) scanResets(events []Event, limit int) []Event {
+	i := p.scanned
+	for ; i < limit; i++ {
+		if p.buf[i] != 0x1b {
+			continue
+		}
+		if i+1 >= len(p.buf) {
+			break
+		}
+		if p.buf[i+1] == 'c' {
+			events = append(events, Event{Kind: EventTerminalReset})
+			i++
+		}
+	}
+	p.scanned = i
+	return events
 }
 
 func indexOSC(b []byte) int {
@@ -100,9 +145,22 @@ func termLen(b []byte) int {
 	return 1
 }
 
-func parseOSC(payload string) (Event, bool) {
+// parseOSC reads one OSC payload. seqLen is the length of the whole sequence,
+// from ESC ] through its terminator.
+func parseOSC(payload string, seqLen int) (Event, bool) {
 	if ids, ok := parseColorQueries(payload); ok {
 		return Event{Kind: EventColorQuery, ColorIndexes: ids}, true
+	}
+	// OSC 7501 ; pairs  |  OSC 7501 ; ?  (Tabghostty: add-program-status)
+	if payload == programStatusQuery {
+		return Event{Kind: EventProgramStatusQuery}, true
+	}
+	if strings.HasPrefix(payload, programStatusPrefix) {
+		report, reason := parseProgramStatus(strings.TrimPrefix(payload, programStatusPrefix), seqLen)
+		if report == nil {
+			return Event{Kind: EventProgramStatusRejected, Reject: reason}, true
+		}
+		return Event{Kind: EventProgramStatus, Program: report}, true
 	}
 	// OSC 7 ; file://...
 	if strings.HasPrefix(payload, "7;") {

@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"sync"
 	"testing"
@@ -178,6 +179,8 @@ func TestLoadTreatsUnusableFilesAsEmpty(t *testing.T) {
 		{"corrupt json", "{not json", "parse restore snapshot"},
 		{"truncated json", `{"version":1,"sessions":[{"cwd":"/a"`, "parse restore snapshot"},
 		{"unknown version", `{"version":99,"sessions":[{"cwd":"/a","agent":"claude"}]}`, "version 99"},
+		{"next version", `{"version":3,"sessions":[{"cwd":"/a","agent":"claude"}]}`, "version 3"},
+		{"no version", `{"sessions":[{"cwd":"/a","agent":"claude"}]}`, "version 0"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			path := filepath.Join(dir, tc.name+".json")
@@ -216,5 +219,171 @@ func TestLoadMissingFileIsEmptyWithReason(t *testing.T) {
 	}
 	if len(snap.Sessions) != 0 {
 		t.Fatalf("sessions = %+v, want none", snap.Sessions)
+	}
+}
+
+// writeRaw puts body on disk as-is, so a test can present a snapshot in a
+// shape Save would never write (an older version, or hand-edited keys).
+func writeRaw(t *testing.T, body string) string {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "restore.json")
+	if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
+// A daemon from before version 2 wrote only these keys. The first start after
+// an update must still read them, or the recorded agent tabs are lost.
+func TestLoadReadsAVersion1SnapshotAsAgentEntries(t *testing.T) {
+	path := writeRaw(t, `{
+  "version": 1,
+  "updated_at": "2026-08-19T10:30:00Z",
+  "sessions": [
+    {"order": 0, "cwd": "/Users/me/proj", "memo": "レビュー", "agent": "claude", "seen_at": "2026-08-19T10:30:00Z"},
+    {"order": 1, "cwd": "/Users/me/other", "memo": "", "agent": "codex", "seen_at": "2026-08-19T10:30:00Z"}
+  ]
+}
+`)
+
+	snap, err := Load(path)
+
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if snap.Version != 2 {
+		t.Fatalf("version = %d, want 2: the caller only ever sees the current shape", snap.Version)
+	}
+	if len(snap.Sessions) != 2 {
+		t.Fatalf("sessions = %+v, want 2", snap.Sessions)
+	}
+	seen := time.Date(2026, 8, 19, 10, 30, 0, 0, time.UTC)
+	first := snap.Sessions[0]
+	if first.Order != 0 || first.Cwd != "/Users/me/proj" || first.Memo != "レビュー" || first.Agent != "claude" || !first.SeenAt.Equal(seen) {
+		t.Fatalf("entry 0 = %+v, want the version 1 fields kept", first)
+	}
+	if snap.Sessions[1].Agent != "codex" || snap.Sessions[1].Order != 1 {
+		t.Fatalf("entry 1 = %+v", snap.Sessions[1])
+	}
+	for i, e := range snap.Sessions {
+		if e.Kind != KindAgent {
+			t.Fatalf("entry %d kind = %q, want %q", i, e.Kind, KindAgent)
+		}
+		if e.Argv != nil {
+			t.Fatalf("entry %d argv = %q, want nil", i, e.Argv)
+		}
+	}
+}
+
+// Version 1 never had these keys, so any found there were added by hand. argv
+// in particular may later be typed into a tab, so it must not ride in on an old
+// file.
+func TestLoadDropsVersion2KeysFromAVersion1Snapshot(t *testing.T) {
+	path := writeRaw(t, `{
+  "version": 1,
+  "sessions": [
+    {"order": 0, "cwd": "/a", "agent": "claude", "seen_at": "2026-08-19T10:30:00Z",
+     "kind": "shell", "argv": ["claude", "--resume", "0f1c"], "resume_source": "hook:claude", "notifications_muted": true}
+  ]
+}
+`)
+
+	snap, err := Load(path)
+
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if len(snap.Sessions) != 1 {
+		t.Fatalf("sessions = %+v, want 1", snap.Sessions)
+	}
+	got := snap.Sessions[0]
+	if got.Kind != KindAgent {
+		t.Fatalf("kind = %q, want %q whatever the file says", got.Kind, KindAgent)
+	}
+	if got.Argv != nil || got.ResumeSource != "" || got.NotificationsMuted {
+		t.Fatalf("entry = %+v, want argv, resume_source and notifications_muted dropped", got)
+	}
+	if got.Cwd != "/a" || got.Agent != "claude" {
+		t.Fatalf("entry = %+v, want the version 1 fields kept", got)
+	}
+}
+
+func TestSaveLoadRoundTripsEveryVersion2Field(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "restore.json")
+	seen := time.Date(2026, 8, 19, 10, 30, 0, 0, time.UTC)
+	want := Entry{
+		Order:              3,
+		Cwd:                "/Users/me/proj",
+		Memo:               "レビュー",
+		Agent:              "claude",
+		SeenAt:             seen,
+		Kind:               KindAgent,
+		Argv:               []string{"claude", "--resume", "0f1c"},
+		ResumeSource:       "hook:claude",
+		NotificationsMuted: true,
+	}
+
+	if err := Save(path, Snapshot{UpdatedAt: seen, Sessions: []Entry{want}}); err != nil {
+		t.Fatal(err)
+	}
+	snap, err := Load(path)
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+
+	if len(snap.Sessions) != 1 {
+		t.Fatalf("sessions = %+v, want 1", snap.Sessions)
+	}
+	got := snap.Sessions[0]
+	if !got.SeenAt.Equal(want.SeenAt) {
+		t.Fatalf("seen_at = %v, want %v", got.SeenAt, want.SeenAt)
+	}
+	got.SeenAt, want.SeenAt = time.Time{}, time.Time{}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("entry = %+v, want %+v", got, want)
+	}
+}
+
+func TestSaveLeavesEmptyOptionalFieldsOutOfTheFile(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "restore.json")
+	e := Entry{Order: 0, Cwd: "/a", Agent: "claude", Kind: KindAgent, SeenAt: time.Now()}
+
+	if err := Save(path, Snapshot{Sessions: []Entry{e}}); err != nil {
+		t.Fatal(err)
+	}
+
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var raw struct {
+		Sessions []map[string]json.RawMessage `json:"sessions"`
+	}
+	if err := json.Unmarshal(data, &raw); err != nil {
+		t.Fatal(err)
+	}
+	if len(raw.Sessions) != 1 {
+		t.Fatalf("sessions on disk = %s, want 1", data)
+	}
+	for _, key := range []string{"argv", "resume_source", "notifications_muted"} {
+		if _, ok := raw.Sessions[0][key]; ok {
+			t.Fatalf("file has %q for an empty value:\n%s", key, data)
+		}
+	}
+	if string(raw.Sessions[0]["kind"]) != `"agent"` {
+		t.Fatalf("kind on disk = %s, want \"agent\"", raw.Sessions[0]["kind"])
+	}
+}
+
+func TestLoadReadsAVersion2EntryWithoutKindAsAgent(t *testing.T) {
+	path := writeRaw(t, `{"version":2,"sessions":[{"order":0,"cwd":"/a","agent":"claude","seen_at":"2026-08-19T10:30:00Z"}]}`)
+
+	snap, err := Load(path)
+
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if len(snap.Sessions) != 1 || snap.Sessions[0].Kind != KindAgent {
+		t.Fatalf("sessions = %+v, want one entry of kind %q", snap.Sessions, KindAgent)
 	}
 }

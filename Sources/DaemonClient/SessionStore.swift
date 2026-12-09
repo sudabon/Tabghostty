@@ -15,13 +15,14 @@ public enum SessionEvent: Equatable, Sendable {
     /// `state` フレームで `running` から `idle` に変わった（コマンドが終わった）。値は反映した後のセッション。
     case commandFinished(SessionInfo)
     /// `notify` フレーム（title か body が空でないもの）。エージェントが入力を待っている、など。
-    case agentWaiting(sid: String, title: String, body: String)
+    /// `kind` はフレームの種類（`agent_done` など。無ければ nil）で、通知の文面を作るときだけ使う。
+    case agentWaiting(sid: String, title: String, body: String, kind: String? = nil)
 
     /// イベントが起きたセッション。
     public var sid: String {
         switch self {
         case .commandFinished(let session): session.id
-        case .agentWaiting(let sid, _, _): sid
+        case .agentWaiting(let sid, _, _, _): sid
         }
     }
 }
@@ -91,10 +92,13 @@ public final class SessionStore {
             sessions[index].agentStateSince = update.agentStateSince
             sessions[index].agentStateSignal = update.agentStateSignal
             sessions[index].agentStateDetail = update.agentStateDetail
-        case .notify(let sid, let title, let body):
+            // フレームに無ければ消す（spec: daemon-connection「Agent state message and progress」）。
+            sessions[index].agentStateMessage = update.agentStateMessage
+            sessions[index].agentStateProgress = update.agentStateProgress
+        case .notify(let sid, let title, let body, let kind):
             // 待ちイベント: title か body が空でないもの（webtabinal `agentWaitContent` と同じ条件）。一覧は変わらない。
             guard sessions.contains(where: { $0.id == sid }), !Self.isBlank(title) || !Self.isBlank(body) else { return }
-            onEvent?(.agentWaiting(sid: sid, title: title, body: body))
+            onEvent?(.agentWaiting(sid: sid, title: title, body: body, kind: kind))
             return
         default:
             return

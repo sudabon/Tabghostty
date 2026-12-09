@@ -44,6 +44,13 @@ type StateConfig struct {
 	// thing exactly. It stays available for agents without a usable hook.
 	NotifyOnIdle bool   `json:"notify_on_idle"`
 	ManifestDir  string `json:"manifest_dir"`
+	// ProgramStatus turns on Program Status (OSC 7501): answering support
+	// queries and using reports for the agent state. Tabghostty:
+	// add-program-status.
+	ProgramStatus bool `json:"program_status"`
+	// NotifyOnDone turns on the agent_done / agent_error notifications that
+	// reported completion and failure send. Tabghostty: add-program-status.
+	NotifyOnDone bool `json:"notify_on_done"`
 }
 
 // RestoreConfig controls bringing coding-agent tabs back after the daemon
@@ -121,6 +128,8 @@ func Defaults() Config {
 			NotifyOnBlocked: true,
 			NotifyOnIdle:    false,
 			ManifestDir:     "",
+			ProgramStatus:   true,
+			NotifyOnDone:    true,
 		},
 		Restore: RestoreConfig{
 			Enabled:     true,

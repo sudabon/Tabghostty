@@ -26,6 +26,14 @@ import Testing
         #expect(effects.last == .ptyWrite(bytes("\u{1b}[1;6R")))
     }
 
+    // add-program-status design D2: アプリの端末エンジンは OPT_PROGRAM_STATUS を登録しないので、
+    // OSC 7501 の問い合わせには答えず（答えるのはデーモン）、報告も effect を出さない。
+    @Test func programStatusQueryAndReportsAreNotAnswered() throws {
+        let terminal = try VTTerminal(cols: 80, rows: 24, maxScrollback: 1000)
+        terminal.write(bytes("\u{1b}]7501;?\u{07}\u{1b}]7501;?\u{1b}\\\u{1b}]7501;state=working:progress=50\u{07}\u{1b}[c"))
+        #expect(terminal.takeEffects() == [.ptyWrite(bytes("\u{1b}[?62;22c"))])
+    }
+
     @Test func bellTitleAndNotificationAreQueued() throws {
         let terminal = try VTTerminal(cols: 80, rows: 24, maxScrollback: 1000)
         terminal.write(bytes("\u{07}\u{1b}]2;title\u{07}\u{1b}]9;done\u{07}"))

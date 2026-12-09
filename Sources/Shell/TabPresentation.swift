@@ -58,23 +58,59 @@ public struct AgentPillModel: Equatable, Sendable {
         case idle
         case working
         case blocked
+        /// プログラムが申告した完了（add-program-status）。
+        case done
+        /// プログラムが申告した失敗（add-program-status）。
+        case error
     }
 
     public var kind: Kind
-    /// pill に出す文字（小文字の状態名）。
+    /// pill に出す文字（小文字の状態名。申告の待ちの種類と進み具合で変わる）。
     public var text: String
-    /// 「Claude Code blocked」のようなラベル。
+    /// 「Claude Code blocked」のように、エージェントと pill の文字を言うラベル。
     public var accessibilityLabel: String
+    /// ツールチップ（申告の説明があればそれ、無ければラベル）。
+    public var toolTip: String
     /// working のときに回る印を出す（「視差効果を減らす」が有効なら止める）。
     public var showsSpinner: Bool { kind == .working }
 
-    /// `agent_state` が idle / working / blocked のときだけ作る。`none`・空・それ以外の値は nil（pill を出さない）。
-    public init?(agent: String, state: String) {
-        guard let kind = Kind(rawValue: state) else { return nil }
+    /// `agent_state` が idle / working / blocked / done / error のときだけ作る。`none`・空・それ以外の値は nil（pill を出さない）。
+    ///
+    /// - Parameters:
+    ///   - signal: `agent_state_signal`。`program` のときだけ、blocked の文字を待ちの種類で言い換える
+    ///   - detail: `agent_state_detail`（申告の blocked では待ちの種類）
+    ///   - progress: `agent_state_progress`。working と blocked のときだけ `N%` を足す
+    ///   - message: `agent_state_message`。空でなければツールチップに出す
+    ///   - doneSeen: done を利用者が見た後か。そうなら idle の pill と同じ見た目にする
+    public init?(
+        agent: String,
+        state: String,
+        signal: String = "",
+        detail: String? = nil,
+        progress: Int? = nil,
+        message: String? = nil,
+        doneSeen: Bool = false
+    ) {
+        guard var kind = Kind(rawValue: state) else { return nil }
+        if kind == .done && doneSeen {
+            kind = .idle
+        }
         self.kind = kind
-        text = state
-        accessibilityLabel = agentStateLabel(agent: agent, state: state)
+        var text = kind.rawValue
+        if kind == .blocked, signal == "program", let reworded = Self.blockedText[detail ?? ""] {
+            text = reworded
+        }
+        if kind == .working || kind == .blocked, let progress {
+            text += " \(progress)%"
+        }
+        self.text = text
+        accessibilityLabel = "\(agentDisplayName(agent)) \(text)"
+        let trimmed = message?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        toolTip = trimmed.isEmpty ? accessibilityLabel : trimmed
     }
+
+    /// 申告の blocked の待ちの種類（`kind`）ごとの文字。
+    private static let blockedText = ["permission": "許可待ち", "question": "質問", "auth": "認証"]
 }
 
 /// サイドバーの行 1 つの表示内容（spec: tab-sidebar「Three-row tab presentation」）。`SessionInfo` だけから決まる。
@@ -111,7 +147,8 @@ public struct TabRowModel: Equatable, Sendable {
     /// 前後の空白を削ったメモ（空ならツールチップを出さない）。
     public var memo: String
 
-    public init(session: SessionInfo, isActive: Bool, isUnread: Bool) {
+    /// - Parameter isDoneSeen: done のまま利用者が見たセッションか（`SeenDoneTracker`）。done の pill を idle の見た目にする
+    public init(session: SessionInfo, isActive: Bool, isUnread: Bool, isDoneSeen: Bool = false) {
         id = session.id
         self.isActive = isActive
         self.isUnread = isUnread
@@ -139,7 +176,15 @@ public struct TabRowModel: Equatable, Sendable {
             stateStyle = .muted
         }
         isExited = session.isExited
-        pill = AgentPillModel(agent: session.agent, state: session.agentState)
+        pill = AgentPillModel(
+            agent: session.agent,
+            state: session.agentState,
+            signal: session.agentStateSignal,
+            detail: session.agentStateDetail,
+            progress: session.agentStateProgress,
+            message: session.agentStateMessage,
+            doneSeen: isDoneSeen
+        )
         memo = session.memo.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 }

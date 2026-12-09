@@ -6,7 +6,9 @@ import DesktopSupport
 /// webtabinal `NotificationsSettings.tsx` の移植）。
 ///
 /// - 変更はすぐに保存する。保存している間は、このカテゴリのコントロールをすべて無効にする（保存中のロック）。
-/// - 状態検出が無効なら、blocked とプロンプト復帰の通知、詳細設定を無効にする。
+/// - 状態検出が無効なら、blocked とプロンプト復帰と完了・失敗の通知、詳細設定を無効にする。
+/// - 「完了・失敗を通知する」は、デーモンが `program_status` を宣言しているときだけ出す
+///   （spec: settings-window「Completion and failure notification toggle」）。
 /// - 通知の許可の状態を出し、未決定のときだけ「通知を許可」を出す。開いたときと、アプリが前面に来たときに更新する。
 @MainActor
 final class NotificationsPaneController: SettingsPaneController, NSTextFieldDelegate {
@@ -35,6 +37,9 @@ final class NotificationsPaneController: SettingsPaneController, NSTextFieldDele
     private(set) var stateEnabledCheckbox: NSButton!
     private(set) var notifyBlockedCheckbox: NSButton!
     private(set) var notifyIdleCheckbox: NSButton!
+    private(set) var notifyDoneCheckbox: NSButton!
+    /// 「完了・失敗を通知する」の行（`program_status` が無ければ隠す）。
+    private(set) var notifyDoneRow: NSView!
     let advancedButton = NSButton(title: "詳細設定", target: nil, action: nil)
     let advancedBox = NSStackView()
     let debounceField = NSTextField()
@@ -51,6 +56,13 @@ final class NotificationsPaneController: SettingsPaneController, NSTextFieldDele
     /// 保存中（このカテゴリのコントロールを無効にする）。
     private(set) var isSaving = false {
         didSet { updateEnabledStates() }
+    }
+    /// 接続中のデーモンが宣言した対応機能（`SessionStore.capabilities`）。
+    var capabilities: Set<String> = [] {
+        didSet {
+            guard capabilities != oldValue else { return }
+            updateProgramStatusVisibility()
+        }
     }
     private var isRequestingPermission = false
 
@@ -100,12 +112,21 @@ final class NotificationsPaneController: SettingsPaneController, NSTextFieldDele
             hint: "hook を設定していないエージェント向け。画面の静止で判定するため、思考中の一時停止でも通知されます",
             action: #selector(toggleStateFlag(_:))
         )
+        let (done, doneRow) = makeCheckbox(
+            "完了・失敗を通知する",
+            hint: "エージェントやツールが自分で申告した完了・失敗（OSC 7501）を通知",
+            action: #selector(toggleStateFlag(_:))
+        )
         stateEnabledCheckbox = stateEnabled
         notifyBlockedCheckbox = blocked
         notifyIdleCheckbox = idle
+        notifyDoneCheckbox = done
+        notifyDoneRow = doneRow
         addFullWidth(stateRow)
         addFullWidth(blockedRow)
         addFullWidth(idleRow)
+        addFullWidth(doneRow)
+        updateProgramStatusVisibility()
 
         advancedButton.bezelStyle = .disclosure
         advancedButton.setButtonType(.pushOnPushOff)
@@ -138,7 +159,7 @@ final class NotificationsPaneController: SettingsPaneController, NSTextFieldDele
 
         observe([
             .notificationEnabled, .notificationAlways, .notificationCommands,
-            .stateEnabled, .stateNotifyOnBlocked, .stateNotifyOnIdle,
+            .stateEnabled, .stateNotifyOnBlocked, .stateNotifyOnIdle, .stateNotifyOnDone,
             .stateDebounceMs, .stateQuiescenceMs, .stateBottomLines, .stateManifestDir,
         ])
     }
@@ -177,6 +198,7 @@ final class NotificationsPaneController: SettingsPaneController, NSTextFieldDele
         stateEnabledCheckbox.state = state.enabled ? .on : .off
         notifyBlockedCheckbox.state = state.notifyOnBlocked ? .on : .off
         notifyIdleCheckbox.state = state.notifyOnIdle ? .on : .off
+        notifyDoneCheckbox.state = state.notifyOnDone ? .on : .off
         for field in [debounceField, quiescenceField, bottomLinesField, manifestDirField] {
             show(Self.text(of: field, in: state, pane: self), in: field)
         }
@@ -218,6 +240,7 @@ final class NotificationsPaneController: SettingsPaneController, NSTextFieldDele
         stateEnabledCheckbox.isEnabled = !isSaving
         notifyBlockedCheckbox.isEnabled = dependentsEnabled
         notifyIdleCheckbox.isEnabled = dependentsEnabled
+        notifyDoneCheckbox.isEnabled = dependentsEnabled
         for field in [debounceField, quiescenceField, bottomLinesField, manifestDirField] {
             field.isEnabled = dependentsEnabled
         }
@@ -259,9 +282,16 @@ final class NotificationsPaneController: SettingsPaneController, NSTextFieldDele
         switch sender {
         case stateEnabledCheckbox: patch = ConfigPatch(state: .init(enabled: on))
         case notifyBlockedCheckbox: patch = ConfigPatch(state: .init(notifyOnBlocked: on))
+        case notifyDoneCheckbox: patch = ConfigPatch(state: .init(notifyOnDone: on))
         default: patch = ConfigPatch(state: .init(notifyOnIdle: on))
         }
         Task { await save(patch) }
+    }
+
+    /// 「完了・失敗を通知する」を、`program_status` を宣言するデーモンのときだけ出す。
+    private func updateProgramStatusVisibility() {
+        guard let notifyDoneRow else { return }
+        notifyDoneRow.isHidden = !capabilities.contains("program_status")
     }
 
     // MARK: - 通知するコマンド

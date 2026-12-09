@@ -206,6 +206,8 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValid
         shell.onStoreChange = { [weak self, weak coordinator] in
             guard let coordinator else { return }
             self?.windowController?.updateTitle(cwd: coordinator.store.activeSession?.cwd)
+            // `hello` で対応機能が変わったら、設定画面の項目を出し入れする（add-program-status）。
+            self?.settingsWindow?.capabilities = coordinator.store.capabilities
         }
         shell.onPendingChordChange = { [weak self] text in
             self?.windowController?.showChordIndicator(text)
@@ -289,6 +291,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValid
             theme: shell.appearance.theme
         )
         settingsWindow = controller
+        controller.capabilities = shell.coordinator.store.capabilities
         controller.present()
         let config = shell.config
         Task { [weak controller] in

@@ -20,6 +20,8 @@ public final class TabShellController {
     public let terminalArea: TerminalAreaViewController
     public let splitViewController: ShellSplitViewController
     public let unread = UnreadTracker()
+    /// 利用者が見た done のタブ（pill を idle の見た目にする。add-program-status）。
+    public let seenDone = SeenDoneTracker()
     public let chord: ChordController
     public let config: ConfigStore
     public let editor: ConfigEditor
@@ -238,6 +240,7 @@ public final class TabShellController {
         let store = coordinator.store
         // 一覧から消えたセッションは未読から取り除く（`unread.onChange` で表示も変わる）。
         unread.retain(only: store.sessions.map(\.id))
+        seenDone.update(sessions: store.sessions, activeID: store.activeSessionID)
         refresh()
         applyLastTabPolicy()
         onStoreChange?()
@@ -249,7 +252,7 @@ public final class TabShellController {
 
     private func refresh() {
         let store = coordinator.store
-        sidebar.update(sessions: store.sessions, activeID: store.activeSessionID, unread: unread.unreadIDs)
+        sidebar.update(sessions: store.sessions, activeID: store.activeSessionID, unread: unread.unreadIDs, seenDone: seenDone.seenIDs)
         dockBadge.update(count: unread.count)
     }
 

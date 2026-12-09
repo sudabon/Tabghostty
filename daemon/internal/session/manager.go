@@ -115,6 +115,8 @@ func (m *Manager) enrich(info Info) Info {
 	info.AgentStateSignal = ""
 	info.AgentStateDetail = ""
 	info.AgentStateSince = ""
+	info.AgentStateMessage = ""
+	info.AgentStateProgress = nil
 	snap, ok := m.AgentSnapshot(info.ID)
 	if !ok {
 		return info
@@ -128,6 +130,8 @@ func (m *Manager) enrich(info Info) Info {
 	}
 	info.AgentStateSignal = string(snap.Signal)
 	info.AgentStateDetail = snap.Detail
+	info.AgentStateMessage = snap.Message
+	info.AgentStateProgress = snap.Progress
 	return info
 }
 
@@ -175,6 +179,10 @@ func (m *Manager) Create(cwd string) (*Session, error) {
 		RingBufferBytes: cfg.RingBufferBytes,
 		Palette:         osc.PaletteFor(cfg.ResolvedTheme()),
 		Logger:          m.logger,
+		ProgramStatusEnabled: func() bool {
+			st := m.cfg.Get().State
+			return st.Enabled && st.ProgramStatus
+		},
 		OnEvent: func(sess *Session, ev osc.Event) {
 			m.observeEvent(sess, ev)
 			_, _, onEvent, _ := m.hooks()
@@ -391,6 +399,9 @@ func shouldCloseTab(info Info, closeOnCleanExit bool) bool {
 }
 
 func (m *Manager) handleExit(s *Session) {
+	// Tabghostty: add-program-status. dropDetector below removes the agent
+	// state with it, so an old done is not shown on an exited tab.
+	s.ProgramStatus().OnExit()
 	cfg := m.cfg.Get()
 	if shouldCloseTab(s.Info(), cfg.CloseTabOnCleanExit) {
 		_ = m.Delete(s.ID)

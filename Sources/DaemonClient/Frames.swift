@@ -21,6 +21,10 @@ public struct SessionInfo: Equatable, Sendable, Decodable, Identifiable {
     public var agentStateSince: String
     public var agentStateSignal: String
     public var agentStateDetail: String?
+    /// プログラムが申告した状態の説明（`msg`。add-program-status）。無ければ nil。
+    public var agentStateMessage: String?
+    /// プログラムが申告した進み具合（0〜100。add-program-status）。無ければ nil。
+    public var agentStateProgress: Int?
 
     public var isExited: Bool { state == "exited" }
 
@@ -39,7 +43,9 @@ public struct SessionInfo: Equatable, Sendable, Decodable, Identifiable {
         agentState: String = "",
         agentStateSince: String = "",
         agentStateSignal: String = "",
-        agentStateDetail: String? = nil
+        agentStateDetail: String? = nil,
+        agentStateMessage: String? = nil,
+        agentStateProgress: Int? = nil
     ) {
         self.id = id
         self.order = order
@@ -56,6 +62,8 @@ public struct SessionInfo: Equatable, Sendable, Decodable, Identifiable {
         self.agentStateSince = agentStateSince
         self.agentStateSignal = agentStateSignal
         self.agentStateDetail = agentStateDetail
+        self.agentStateMessage = agentStateMessage
+        self.agentStateProgress = agentStateProgress
     }
 
     enum CodingKeys: String, CodingKey {
@@ -66,6 +74,8 @@ public struct SessionInfo: Equatable, Sendable, Decodable, Identifiable {
         case agentStateSince = "agent_state_since"
         case agentStateSignal = "agent_state_signal"
         case agentStateDetail = "agent_state_detail"
+        case agentStateMessage = "agent_state_message"
+        case agentStateProgress = "agent_state_progress"
     }
 
     public init(from decoder: Decoder) throws {
@@ -85,6 +95,8 @@ public struct SessionInfo: Equatable, Sendable, Decodable, Identifiable {
         agentStateSince = try c.decodeIfPresent(String.self, forKey: .agentStateSince) ?? ""
         agentStateSignal = try c.decodeIfPresent(String.self, forKey: .agentStateSignal) ?? ""
         agentStateDetail = try c.decodeIfPresent(String.self, forKey: .agentStateDetail)
+        agentStateMessage = try c.decodeIfPresent(String.self, forKey: .agentStateMessage)
+        agentStateProgress = try c.decodeIfPresent(Int.self, forKey: .agentStateProgress)
     }
 }
 
@@ -123,6 +135,10 @@ public struct AgentStateUpdate: Equatable, Sendable, Decodable {
     public var agentStateSince: String
     public var agentStateSignal: String
     public var agentStateDetail: String?
+    /// 無ければ nil（そのセッションの値を消す）。add-program-status。
+    public var agentStateMessage: String?
+    /// 無ければ nil（そのセッションの値を消す）。add-program-status。
+    public var agentStateProgress: Int?
 
     enum CodingKeys: String, CodingKey {
         case sid, agent
@@ -130,6 +146,8 @@ public struct AgentStateUpdate: Equatable, Sendable, Decodable {
         case agentStateSince = "agent_state_since"
         case agentStateSignal = "agent_state_signal"
         case agentStateDetail = "agent_state_detail"
+        case agentStateMessage = "agent_state_message"
+        case agentStateProgress = "agent_state_progress"
     }
 
     public init(from decoder: Decoder) throws {
@@ -140,6 +158,8 @@ public struct AgentStateUpdate: Equatable, Sendable, Decodable {
         agentStateSince = try c.decodeIfPresent(String.self, forKey: .agentStateSince) ?? ""
         agentStateSignal = try c.decodeIfPresent(String.self, forKey: .agentStateSignal) ?? ""
         agentStateDetail = try c.decodeIfPresent(String.self, forKey: .agentStateDetail)
+        agentStateMessage = try c.decodeIfPresent(String.self, forKey: .agentStateMessage)
+        agentStateProgress = try c.decodeIfPresent(Int.self, forKey: .agentStateProgress)
     }
 }
 
@@ -152,7 +172,8 @@ public enum ServerFrame: Equatable, Sendable {
     case replay(sid: String, data: [UInt8], done: Bool)
     case output(sid: String, data: [UInt8])
     case error(sid: String?, code: String?, message: String)
-    case notify(sid: String, title: String, body: String)
+    /// `kind` は `agent_done` などの種類（無ければ nil）。通知の文面を作るときだけ使う（add-program-status）。
+    case notify(sid: String, title: String, body: String, kind: String? = nil)
     /// クライアントが知らない種類。無視する。
     case unknown(type: String)
 
@@ -220,6 +241,7 @@ public enum ServerFrame: Equatable, Sendable {
         let sid: String
         let title: String?
         let body: String?
+        let kind: String?
     }
 
     /// 1 つのテキストメッセージを読む。JSON として読めないものは nil。
@@ -248,7 +270,7 @@ public enum ServerFrame: Equatable, Sendable {
                 return .error(sid: body.sid, code: body.code, message: body.message ?? "")
             case "notify":
                 let body = try decoder.decode(NotifyBody.self, from: data)
-                return .notify(sid: body.sid, title: body.title ?? "", body: body.body ?? "")
+                return .notify(sid: body.sid, title: body.title ?? "", body: body.body ?? "", kind: body.kind)
             default:
                 return .unknown(type: envelope.t)
             }
