@@ -302,3 +302,47 @@ func TestParseShellExitMixedWithOtherEventsSplitAcrossReads(t *testing.T) {
 		t.Fatalf("shell exit code = %v, want 1", got[5].ExitCode)
 	}
 }
+
+// Tabghostty: add-precise-agent-resume — agent-resume「Program resume report
+// syntax」(design D4). The parser only recognizes the report; the session
+// checks it.
+func TestParseProgramResumeReport(t *testing.T) {
+	const body = "pid=4242:time=1795543200:clear=1:mac=c30603369f98fef581a4098be889175b0c74f0641e49f8b25f4326cb38f97c93"
+	for name, in := range map[string]string{
+		"BEL": "\x1b]7577;" + body + "\x07",
+		"ST":  "\x1b]7577;" + body + "\x1b\\",
+	} {
+		var p osc.Parser
+		evs := p.Feed([]byte(in))
+		if len(evs) != 1 || evs[0].Kind != osc.EventProgramResume || evs[0].Raw != body {
+			t.Fatalf("%s: events = %#v, want one EventProgramResume carrying the body", name, evs)
+		}
+	}
+}
+
+// The body is handed over unchecked, even when it is malformed.
+func TestParseProgramResumeReportIsNotValidated(t *testing.T) {
+	var p osc.Parser
+	evs := p.Feed([]byte("\x1b]7577;not a report\x07\x1b]7577;\x07"))
+	if len(evs) != 2 || evs[0].Raw != "not a report" || evs[1].Kind != osc.EventProgramResume || evs[1].Raw != "" {
+		t.Fatalf("events = %#v, want two EventProgramResume with the raw bodies", evs)
+	}
+}
+
+func TestParseProgramResumeLeavesOtherOSCAlone(t *testing.T) {
+	var p osc.Parser
+	in := "\x1b]7;file:///Users/me/proj\x07\x1b]7577;pid=1:time=2:clear=1:mac=x\x07\x1b]133;A\x07\x1b]757;x\x07\x1b]75770;x\x07"
+	evs := p.Feed([]byte(in))
+	if len(evs) != 3 {
+		t.Fatalf("events = %#v, want cwd, program resume, prompt", evs)
+	}
+	if evs[0].Kind != osc.EventCWD || evs[0].CWD != "/Users/me/proj" {
+		t.Fatalf("cwd event = %#v", evs[0])
+	}
+	if evs[1].Kind != osc.EventProgramResume {
+		t.Fatalf("second event = %#v, want EventProgramResume", evs[1])
+	}
+	if evs[2].Kind != osc.EventPrompt {
+		t.Fatalf("third event = %#v, want EventPrompt", evs[2])
+	}
+}

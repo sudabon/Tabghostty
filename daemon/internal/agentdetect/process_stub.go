@@ -2,7 +2,10 @@
 
 package agentdetect
 
-import "syscall"
+import (
+	"errors"
+	"syscall"
+)
 
 // PTYConn is the subset of *os.File used for foreground inspection.
 type PTYConn interface {
@@ -18,4 +21,10 @@ type SessionInspector struct {
 
 func (s SessionInspector) Inspect() ForegroundInfo {
 	return ForegroundInfo{Failed: true}
+}
+
+// ParentPID is unsupported on this platform. Tabghostty:
+// add-precise-agent-resume.
+func ParentPID(pid int) (int, error) {
+	return 0, errors.ErrUnsupported
 }

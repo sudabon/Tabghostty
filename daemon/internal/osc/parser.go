@@ -5,6 +5,7 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+	"time"
 )
 
 type EventKind int
@@ -27,6 +28,10 @@ const (
 	EventProgramStatusRejected
 	// EventTerminalReset is a full reset (RIS, `ESC c`) outside any OSC.
 	EventTerminalReset
+	// EventProgramResume is an OSC 7577 program resume report, recognized by
+	// its prefix only: Raw holds the text after `7577;`, unchecked. The
+	// session checks it off the PTY path. Tabghostty: add-precise-agent-resume.
+	EventProgramResume
 )
 
 type Event struct {
@@ -42,6 +47,12 @@ type Event struct {
 	Program *ProgramReport
 	// Reject is why an EventProgramStatusRejected report was ignored.
 	Reject string
+	// Raw is the body of an EventProgramResume. It holds the report's MAC, so
+	// it must never be logged or sent to a client.
+	Raw string
+	// ReceivedAt is when the session read an EventProgramResume from the PTY;
+	// the parser leaves it zero.
+	ReceivedAt time.Time
 }
 
 // Parser scans a byte stream for OSC sequences and returns events.
@@ -162,6 +173,10 @@ func parseOSC(payload string, seqLen int) (Event, bool) {
 		}
 		return Event{Kind: EventProgramStatus, Program: report}, true
 	}
+	// OSC 7577 ; body  (Tabghostty: add-precise-agent-resume)
+	if body, ok := strings.CutPrefix(payload, programResumePrefix); ok {
+		return Event{Kind: EventProgramResume, Raw: body}, true
+	}
 	// OSC 7 ; file://...
 	if strings.HasPrefix(payload, "7;") {
 		raw := strings.TrimPrefix(payload, "7;")
@@ -216,6 +231,9 @@ func parseOSC(payload string, seqLen int) (Event, bool) {
 	}
 	return Event{}, false
 }
+
+// programResumePrefix starts an OSC 7577 program resume report.
+const programResumePrefix = "7577;"
 
 // parseOSC9973 handles the WebTabinal private OSC. Unrecognised subtypes yield
 // no event so that adding one later cannot disturb existing session fields.

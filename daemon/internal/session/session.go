@@ -2,6 +2,8 @@ package session
 
 import (
 	"bytes"
+	"crypto/rand"
+	"encoding/base64"
 	"errors"
 	"fmt"
 	"io"
@@ -22,6 +24,7 @@ import (
 	"github.com/sudabon/webtabinal/internal/osc"
 	"github.com/sudabon/webtabinal/internal/paths"
 	"github.com/sudabon/webtabinal/internal/programstatus"
+	"github.com/sudabon/webtabinal/internal/resume"
 	"github.com/sudabon/webtabinal/internal/vtscreen"
 )
 
@@ -85,6 +88,24 @@ type Session struct {
 	programStatusEnabled func() bool
 	// programs holds the session's program status records.
 	programs *programstatus.Store
+
+	// resumeToken is the session's OSC7577_TOKEN. It verifies the session's
+	// OSC 7577 reports and is never logged or listed; empty means the
+	// session accepts none. Tabghostty: add-precise-agent-resume.
+	resumeToken string
+	// resume holds the session's resume records (resume.go).
+	resume *resume.Store
+	// resumeQueue feeds OSC 7577 reports to the check goroutine, which
+	// resumeStop ends.
+	resumeQueue   chan osc.Event
+	resumeStop    chan struct{}
+	resumeStopped bool
+	// hookPromptSeen is whether the prompt came back since the hook record
+	// was accepted; hookExpiry cancels the running grace period (design D8).
+	hookPromptSeen bool
+	hookExpiry     func()
+	// ownerGone cancels the pending removal of each exited reporting process.
+	ownerGone map[int]func()
 }
 
 type Info struct {
@@ -109,6 +130,9 @@ type Info struct {
 	// msg and progress. Tabghostty: add-program-status.
 	AgentStateMessage  string `json:"agent_state_message,omitempty"`
 	AgentStateProgress *int   `json:"agent_state_progress,omitempty"`
+	// Resumable is whether the session holds a resume record. The record
+	// itself is never listed. Tabghostty: add-precise-agent-resume.
+	Resumable bool `json:"resumable"`
 }
 
 const MaxMemoRunes = 30
@@ -138,6 +162,7 @@ func (s *Session) Info() Info {
 		NotificationsMuted: s.NotificationsMuted,
 		RunMs:              s.LastRunMs,
 		AgentState:         string(agentdetect.StateNone),
+		Resumable:          s.resume != nil && s.resume.Has(),
 	}
 	if s.State == StateRunning && !s.RunStarted.IsZero() {
 		info.RunMs = time.Since(s.RunStarted).Milliseconds()
@@ -186,6 +211,10 @@ type CreateOpts struct {
 	// ProgramStatusEnabled reports whether the session answers OSC 7501
 	// support queries and passes reports on; nil means always.
 	ProgramStatusEnabled func() bool
+	// OnProgramResume checks one OSC 7577 report. It runs on the session's
+	// own check goroutine, in the order the reports were read; nil means
+	// reports are not checked. Tabghostty: add-precise-agent-resume.
+	OnProgramResume func(*Session, osc.Event)
 }
 
 func Create(opts CreateOpts) (*Session, error) {
@@ -211,7 +240,8 @@ func Create(opts CreateOpts) (*Session, error) {
 	}
 
 	id := uuid.NewString()
-	env := shellEnv(id, opts.Palette)
+	token := sessionResumeToken()
+	env := shellEnv(id, opts.Palette, token)
 	injected, err := integration.ApplyZshInjection(env, opts.Shell)
 	if err != nil {
 		if opts.Logger != nil {
@@ -258,8 +288,11 @@ func Create(opts CreateOpts) (*Session, error) {
 
 		programStatusEnabled: opts.ProgramStatusEnabled,
 		programs:             programstatus.NewStore(),
+		resumeToken:          token,
+		resume:               resume.NewStore(),
 	}
 
+	s.startResumeWorker(opts.OnProgramResume)
 	go s.readLoop()
 	go s.waitLoop()
 	return s, nil
@@ -400,6 +433,12 @@ func (s *Session) handleEvents(events []osc.Event) {
 				continue
 			}
 			s.logProgramStatus(describeProgramReport(ev.Program))
+		case osc.EventProgramResume:
+			// The freshness check measures from here, not from when the
+			// report is checked. Tabghostty: add-precise-agent-resume.
+			if ev.ReceivedAt.IsZero() {
+				ev.ReceivedAt = time.Now()
+			}
 		}
 		s.applyEvent(ev)
 		if s.onEvent != nil {
@@ -462,12 +501,45 @@ func describeProgramReport(r *osc.ProgramReport) string {
 		r.State, r.ID, r.App, r.Kind, progress, len(r.Msg), len(r.Title))
 }
 
-func shellEnv(id string, p osc.Palette) []string {
+// shellEnv builds a session shell's environment. A non-empty resumeToken is
+// exported as OSC7577_TOKEN; any OSC7577_TOKEN inherited from the environment
+// that started the daemon is dropped either way.
+func shellEnv(id string, p osc.Palette, resumeToken string) []string {
 	env := append(dropForeignShellHooks(os.Environ()),
 		fmt.Sprintf("TABGHOSTTY_SESSION_ID=%s", id),
 		"TERM=xterm-256color",
 	)
+	if resumeToken != "" {
+		env = append(env, resumeTokenEnvVar+"="+resumeToken)
+	}
 	return withLocaleEnv(mergeThemeEnv(env, p), detectUTF8Locale())
+}
+
+// resumeTokenEnvVar carries a session's OSC 7577 token (Rex Program Resume
+// Protocol). A program detects support by its presence alone.
+const resumeTokenEnvVar = "OSC7577_TOKEN"
+
+// geteuid is os.Geteuid; tests replace it to act as root.
+var geteuid = os.Geteuid
+
+// sessionResumeToken returns a new session's OSC 7577 token, or "" when the
+// daemon runs as root (it then accepts no report, and exporting no token is
+// how a program learns that) or no token can be generated.
+func sessionResumeToken() string {
+	if geteuid() == 0 {
+		return ""
+	}
+	return newResumeToken()
+}
+
+// newResumeToken returns 32 random bytes as unpadded base64url (43
+// characters), or "" if the random source fails.
+func newResumeToken() string {
+	b := make([]byte, 32)
+	if _, err := rand.Read(b); err != nil {
+		return ""
+	}
+	return base64.RawURLEncoding.EncodeToString(b)
 }
 
 // dropForeignShellHooks removes shell-integration hooks inherited from the
@@ -481,12 +553,14 @@ func shellEnv(id string, p osc.Palette) []string {
 // the function it names is never defined inside a Tabghostty session, and our
 // bash integration would faithfully invoke it on every prompt. A PROMPT_COMMAND
 // the user's own startup files set is unaffected, because it is established
-// after the session shell starts.
+// after the session shell starts. An inherited OSC7577_TOKEN belongs to the
+// terminal (or Tabghostty tab) that started the daemon; a session gets its own
+// or none (Tabghostty: add-precise-agent-resume).
 func dropForeignShellHooks(env []string) []string {
 	out := make([]string, 0, len(env))
 	for _, e := range env {
 		key, _, _ := strings.Cut(e, "=")
-		if key == "PROMPT_COMMAND" ||
+		if key == "PROMPT_COMMAND" || key == resumeTokenEnvVar ||
 			strings.HasPrefix(key, "WEBTABINAL_") ||
 			strings.HasPrefix(key, "TABGHOSTTY_") {
 			continue
@@ -720,6 +794,7 @@ func (s *Session) Close() error {
 	ptmx := s.pty
 	scr := s.screen
 	s.mu.Unlock()
+	s.stopResume()
 
 	if scr != nil {
 		_ = scr.Close()

@@ -224,6 +224,41 @@ func (s *Server) handleSessionNotify(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusNoContent)
 }
 
+// maxResumeReportBytes bounds a resume report body.
+const maxResumeReportBytes = 64 << 10
+
+// handleSessionResume accepts a resume command reported by an agent hook
+// (tabghostty-daemon resume-report). A report for a session that is gone or
+// exited is accepted and dropped, like a notify; one that has the wrong shape
+// or fails the trust rules gets 422 and changes nothing. Tabghostty:
+// add-precise-agent-resume design D9.
+func (s *Server) handleSessionResume(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	var body struct {
+		Agent  string   `json:"agent"`
+		Argv   []string `json:"argv"`
+		Cwd    string   `json:"cwd"`
+		Source string   `json:"source"`
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxResumeReportBytes)).Decode(&body); err != nil {
+		http.Error(w, "invalid resume report", http.StatusBadRequest)
+		return
+	}
+	if s.hub == nil || s.hub.manager == nil {
+		w.WriteHeader(http.StatusNoContent)
+		return
+	}
+	err := s.hub.manager.ReportHookResume(id, session.HookResumeReport{
+		Agent: body.Agent, Argv: body.Argv, Cwd: body.Cwd, Source: body.Source,
+	})
+	var rejected *session.ResumeRejectedError
+	if errors.As(err, &rejected) {
+		http.Error(w, rejected.Reason, http.StatusUnprocessableEntity)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
 // handleSessionImage stores an image the browser pasted or dropped and returns
 // its path. The path is what actually reaches the agent: Claude Code, Codex,
 // and cursor-agent all read an image from disk, so the client types this path

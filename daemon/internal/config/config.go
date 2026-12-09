@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 
@@ -74,6 +75,85 @@ type RestoreConfig struct {
 	// MaxShellTabs caps how many shell entries one restore pass recreates,
 	// counted apart from MaxSessions. Tabghostty: restore-all-tabs.
 	MaxShellTabs int `json:"max_shell_tabs"`
+	// Trust adds resume trust rules by name; a rule named like a built-in one
+	// replaces it. Not shown in the settings window. Tabghostty:
+	// add-precise-agent-resume.
+	Trust map[string]TrustRule `json:"trust"`
+	// TrustDisabled names trust rules, built-in or not, that match nothing.
+	// Tabghostty: add-precise-agent-resume.
+	TrustDisabled []string `json:"trust_disabled"`
+}
+
+// TrustRule is one user resume trust rule: the words a recorded resume
+// command must match one for one, where a word may be one of the placeholders
+// <uuid>, <path>, or <id>, and optionally the directory the command must
+// resume in or under (a leading ~/ stands for the home directory).
+// Tabghostty: add-precise-agent-resume design D12.
+type TrustRule struct {
+	Command []string `json:"command"`
+	Dir     string   `json:"dir,omitempty"`
+}
+
+// Trust rule placeholders. A command word of the form <…> must be one of them.
+const (
+	PlaceholderUUID = "<uuid>"
+	PlaceholderPath = "<path>"
+	PlaceholderID   = "<id>"
+)
+
+// ValidateTrustRule checks the shape of one trust rule. PATCH /api/config
+// rejects a rule that fails it, and the daemon ignores (and logs) one read from
+// config.json, so a hand-written mistake never stops the daemon from starting.
+func ValidateTrustRule(name string, rule TrustRule) error {
+	if strings.TrimSpace(name) == "" {
+		return fmt.Errorf("restore.trust keys must not be blank")
+	}
+	if len(rule.Command) == 0 {
+		return fmt.Errorf("restore.trust[%s].command must not be empty", name)
+	}
+	for _, word := range rule.Command {
+		if hasControlChar(word) {
+			return fmt.Errorf("restore.trust[%s].command must not contain control characters", name)
+		}
+		if isPlaceholderWord(word) {
+			switch word {
+			case PlaceholderUUID, PlaceholderPath, PlaceholderID:
+			default:
+				return fmt.Errorf("restore.trust[%s].command uses an unknown placeholder (use <uuid>, <path>, or <id>)", name)
+			}
+		}
+	}
+	// The first word names the program. A placeholder there would let any
+	// program through, and a path would make the rule depend on where it is
+	// run from, so it must be a plain name.
+	first := rule.Command[0]
+	if strings.TrimSpace(first) == "" {
+		return fmt.Errorf("restore.trust[%s].command must start with a program name", name)
+	}
+	if isPlaceholderWord(first) || strings.Contains(first, "/") {
+		return fmt.Errorf("restore.trust[%s].command must start with a plain program name, not a placeholder or a path", name)
+	}
+	if rule.Dir != "" && !filepath.IsAbs(rule.Dir) && !strings.HasPrefix(rule.Dir, "~/") {
+		return fmt.Errorf("restore.trust[%s].dir must be an absolute path or start with ~/", name)
+	}
+	if hasControlChar(rule.Dir) {
+		return fmt.Errorf("restore.trust[%s].dir must not contain control characters", name)
+	}
+	return nil
+}
+
+func isPlaceholderWord(word string) bool {
+	return len(word) >= 2 && strings.HasPrefix(word, "<") && strings.HasSuffix(word, ">")
+}
+
+// hasControlChar reports whether s holds a C0 control, DEL, or a C1 control.
+func hasControlChar(s string) bool {
+	for _, r := range s {
+		if r < 0x20 || r == 0x7f || (r >= 0x80 && r <= 0x9f) {
+			return true
+		}
+	}
+	return false
 }
 
 type KeyBindingsConfig struct {
@@ -141,12 +221,14 @@ func Defaults() Config {
 			NotifyOnDone:    true,
 		},
 		Restore: RestoreConfig{
-			Enabled:      true,
-			Commands:     map[string]string{},
-			MaxSessions:  8,
-			MaxAgeHours:  72,
-			ShellTabs:    true,
-			MaxShellTabs: 32,
+			Enabled:       true,
+			Commands:      map[string]string{},
+			MaxSessions:   8,
+			MaxAgeHours:   72,
+			ShellTabs:     true,
+			MaxShellTabs:  32,
+			Trust:         map[string]TrustRule{},
+			TrustDisabled: []string{},
 		},
 		ConfirmCloseRunning: true,
 		CopyOnSelect:        false,
@@ -274,6 +356,12 @@ func (s *Store) applyDefaults() {
 	if s.cfg.Restore.Commands == nil {
 		s.cfg.Restore.Commands = map[string]string{}
 	}
+	if s.cfg.Restore.Trust == nil {
+		s.cfg.Restore.Trust = map[string]TrustRule{}
+	}
+	if s.cfg.Restore.TrustDisabled == nil {
+		s.cfg.Restore.TrustDisabled = []string{}
+	}
 	// restore.enabled, restore.shell_tabs and restore.max_age_hours need no
 	// fill-in. Unmarshalling over Defaults() leaves a missing key at its
 	// default, so an absent key lands on true / true / 72 while an explicit
@@ -303,6 +391,17 @@ func (c Config) clone() Config {
 			commands[agent] = command
 		}
 		c.Restore.Commands = commands
+	}
+	if c.Restore.Trust != nil {
+		trust := make(map[string]TrustRule, len(c.Restore.Trust))
+		for name, rule := range c.Restore.Trust {
+			rule.Command = slices.Clone(rule.Command)
+			trust[name] = rule
+		}
+		c.Restore.Trust = trust
+	}
+	if c.Restore.TrustDisabled != nil {
+		c.Restore.TrustDisabled = slices.Clone(c.Restore.TrustDisabled)
 	}
 	return c
 }
@@ -433,6 +532,16 @@ func validateRestore(r RestoreConfig) error {
 		}
 		if len(command) > MaxResumeCommandLen {
 			return fmt.Errorf("restore.commands[%s] must be at most %d characters", agent, MaxResumeCommandLen)
+		}
+	}
+	for name, rule := range r.Trust {
+		if err := ValidateTrustRule(name, rule); err != nil {
+			return err
+		}
+	}
+	for _, name := range r.TrustDisabled {
+		if strings.TrimSpace(name) == "" {
+			return fmt.Errorf("restore.trust_disabled entries must not be blank")
 		}
 	}
 	return nil

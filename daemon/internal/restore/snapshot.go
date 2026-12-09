@@ -38,8 +38,9 @@ type Entry struct {
 	SeenAt time.Time `json:"seen_at"`
 	// Kind is the kind of tab the entry describes: KindAgent or KindShell.
 	Kind string `json:"kind,omitempty"`
-	// Argv is a resume command recorded as an argument list. Nothing types it
-	// into a tab until a trust check for recorded commands exists.
+	// Argv is a resume command recorded as an argument list. BuildPlan types
+	// it into a tab only when it passes the trust rules in force at the
+	// restore (PlanOpts.Trust). Tabghostty: add-precise-agent-resume.
 	Argv []string `json:"argv,omitempty"`
 	// ResumeSource says where Argv was obtained.
 	ResumeSource string `json:"resume_source,omitempty"`
@@ -117,8 +118,8 @@ func Load(path string) (Snapshot, error) {
 	switch snap.Version {
 	case 1:
 		// Version 1 recorded agent tabs only and had none of the later keys.
-		// Any found here were added by hand; argv in particular may one day be
-		// typed into a tab, so it must not ride in on an old file.
+		// Any found here were added by hand; argv in particular can be typed
+		// into a tab, so it must not ride in on an old file.
 		for i := range snap.Sessions {
 			e := &snap.Sessions[i]
 			e.Kind = KindAgent

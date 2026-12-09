@@ -1,10 +1,9 @@
-# Spec Delta
+# agent-resume Specification
 
 ## Purpose
-
 Lets the daemon learn, for each session, the exact command that resumes the conversation or program running in it — reported by a Claude Code SessionStart hook or by the program itself over OSC 7577 — and decide whether that command is trusted enough to be run automatically when the session is restored.
 
-## ADDED Requirements
+## Requirements
 
 ### Requirement: Session resume record
 
@@ -122,7 +121,7 @@ The daemon SHALL accept `PUT /api/sessions/{id}/resume`, authenticated like ever
 
 ### Requirement: Claude Code resume report command
 
-`tabghostty-daemon resume-report --agent claude` SHALL read a Claude Code SessionStart hook input (a JSON object) from standard input and use its `session_id` and `cwd`. It SHALL pick the target session the same way as `tabghostty-daemon notify`: from `TABGHOSTTY_SESSION_ID`, and no session when `WEBTABINAL_SESSION_ID` is set. When `session_id` has the form of a UUID (8-4-4-4-12 hexadecimal digits) and there is a target session, the command SHALL send `PUT /api/sessions/{id}/resume` to the running daemon with the body `{"agent": "claude", "argv": ["claude", "--resume", "<session_id>"], "cwd": "<cwd>", "source": "hook:claude"}`; otherwise it SHALL send nothing. The input's `source` (`startup`, `resume`, `clear`, `compact`, or any other value) SHALL NOT change what is sent.
+`tabghostty-daemon resume-report --agent claude` SHALL read a Claude Code SessionStart hook input (a JSON object) from standard input and use its `session_id` and `cwd`. It SHALL pick the target session the same way as `tabghostty-daemon notify`: from `TABGHOSTTY_SESSION_ID`, and no session when `WEBTABINAL_SESSION_ID` is set. When `session_id` has the form of a UUID (8-4-4-4-12 hexadecimal digits) and there is a target session, the command SHALL send `PUT /api/sessions/{id}/resume` to the running daemon with the body `{"agent": "claude", "argv": ["claude", "--resume", "<session_id>"], "cwd": "<cwd>", "source": "hook:claude"}`; otherwise it SHALL send nothing. The input's `source` (`startup`, `resume`, `clear`, `compact`, `fork`, or any other value) SHALL NOT change what is sent.
 
 The command SHALL exit with status 0 in every case, including bad arguments, an agent other than `claude`, unreadable or invalid input, no running daemon, and an error response. It SHALL finish within about 2 seconds even when standard input is never closed or the daemon does not answer, and it SHALL write nothing to standard output, because Claude Code adds a SessionStart hook's standard output to the conversation.
 
@@ -190,15 +189,12 @@ When the daemon runs as root (effective user ID 0), it SHALL NOT export `OSC7577
 
 The daemon SHALL treat an OSC sequence in a session's output whose payload starts with `7577;`, ended by `BEL` or `ESC \`, as a program resume report, and SHALL only read it: the output SHALL still reach the ring buffer and the clients unchanged. The text after `7577;` is the report body. The daemon SHALL discard the report, leaving every record unchanged, unless all of the following hold:
 
-- The body is at most 2048 bytes.
-- The body is a list of pairs separated by `:`. Each pair is `key=value`, split at the first `=`, with a key of one or more characters from `a`–`z` and a value of one or more characters from `A`–`Z`, `a`–`z`, `0`–`9`, `_`, `.`, `,`, `+`, `/`, `=`, and `-`.
-- No key appears more than once.
-- `pid` is a positive decimal integer no greater than 2147483647, and `time` is a non-negative decimal integer (Unix time in seconds).
-- `mac` is the last pair and is 64 lowercase hexadecimal digits.
-- Exactly one of `argv` and `clear` is present, and `clear`, when present, is `1`.
-- `argv`, when present, is 1 to 64 elements separated by `,`.
+- The body is at most 2048 bytes. (The protocol's minimum of 2048 bytes covers the whole sequence, from `ESC ]` through the terminator, so every report within that minimum passes.)
+- The body is a list of pairs separated by `:`. Each pair is `key=value`, split at the first `=`, with a key of one or more characters from `a`–`z` and a value of zero or more characters from `A`–`Z`, `a`–`z`, `0`–`9`, `_`, `.`, `,`, `+`, `/`, `=`, and `-`.
+- `pid` appears exactly once and is a positive decimal integer no greater than 2147483647, and `time` appears exactly once and is a non-negative decimal integer (Unix time in seconds).
+- `mac` is the last pair, appears only there, and is 64 lowercase hexadecimal digits.
 
-Pairs with any other key SHALL be ignored, but they remain part of the text the MAC covers.
+The rest of the report's structure (other repeated keys, `argv` and `clear`, the number of `argv` elements, and `need`) is checked as part of the content check (see "Program resume report content"), after the MAC and the freshness checks. Pairs with a key the daemon does not use SHALL be ignored, but they remain part of the text the MAC covers.
 
 #### Scenario: Either terminator
 
@@ -215,9 +211,9 @@ Pairs with any other key SHALL be ignored, but they remain part of the text the 
 - **WHEN** a report body is `pid=4242:mac=<64 hex digits>:time=1795543200:clear=1`
 - **THEN** the report is discarded and no record changes
 
-#### Scenario: Both argv and clear
+#### Scenario: Repeated pid
 
-- **WHEN** a report carries both `argv` and `clear=1`, or carries neither
+- **WHEN** a report body carries `pid` twice
 - **THEN** the report is discarded and no record changes
 
 #### Scenario: Body too long
@@ -270,7 +266,7 @@ The daemon SHALL discard a report whose `time` differs by more than 60 seconds f
 
 ### Requirement: Program resume report acceptance order
 
-The daemon SHALL check each report in this order and stop at the first check it fails: (1) syntax, (2) MAC, (3) freshness, (4) ownership, (5) content, (6) the trust rules, for a report carrying `argv`. A report that passes all checks SHALL then be applied: a report carrying `need` is handled as in "Program resume reports with need"; otherwise `clear=1` removes the process ID's record, and `argv` replaces the process ID's record. A report that fails one of checks 1–3 SHALL leave every record unchanged. A report that passes checks 1–3 and fails one of checks 4–6 SHALL remove every record of its process ID, and SHALL leave the records of other process IDs and the hook record unchanged. The daemon SHALL apply a session's reports in the order they appear in its output, and checking a report SHALL NOT delay the session's output reaching the ring buffer and the clients.
+The daemon SHALL check each report in this order and stop at the first check it fails: (1) syntax, (2) MAC, (3) freshness, (4) ownership, (5) content, including `need` (see "Program resume reports with need"), (6) the trust rules, for a report carrying `argv`. A report that passes all checks SHALL then be applied: `clear=1` removes the process ID's record, and `argv` replaces the process ID's record. A report that fails one of checks 1–3 SHALL leave every record unchanged. A report that passes checks 1–3 and fails one of checks 4–6 SHALL remove every record of its process ID, and SHALL leave the records of other process IDs and the hook record unchanged. The daemon SHALL apply a session's reports in the order they appear in its output, and checking a report SHALL NOT delay the session's output reaching the ring buffer and the clients.
 
 #### Scenario: Rejection after the first three checks clears the process's record
 
@@ -313,7 +309,25 @@ The daemon SHALL accept a report only when its `pid` names a running process tha
 
 ### Requirement: Program resume report content
 
-Each `argv` element and `cwd` SHALL be standard base64 that decodes to valid UTF-8 containing no control character (U+0000–U+001F, U+007F, or U+0080–U+009F). A decoded `cwd` SHALL be an absolute path. A report that breaks any of these SHALL fail the content check. When `cwd` is absent, the record's working directory SHALL be the session's working directory at the time the report is accepted.
+A report SHALL pass the content check only when all of the following hold:
+
+- No key other than `pid`, `time`, and `mac` appears more than once.
+- Exactly one of `argv` and `clear` is present, and `clear`, when present, is `1`.
+- `argv`, when present, is 1 to 64 elements separated by `,`.
+- Each `argv` element and `cwd` is standard base64 (padding optional) that decodes to valid UTF-8 containing no control character (U+0000–U+001F, U+007F, or U+0080–U+009F), and a decoded `cwd` is an absolute path. `cwd` is not checked when the report carries `clear`.
+- `need`, when present, passes the check in "Program resume reports with need".
+
+When `cwd` is absent, the record's working directory SHALL be the session's working directory at the time the report is accepted.
+
+#### Scenario: Both argv and clear
+
+- **WHEN** process 4242 holds a record, and a correctly signed, fresh report from process 4242 carries both `argv` and `clear=1`, or carries neither
+- **THEN** the report fails the content check and process 4242's record is removed
+
+#### Scenario: Too many argv elements
+
+- **WHEN** a correctly signed, fresh report from a descendant process carries 65 `argv` elements
+- **THEN** the report fails the content check
 
 #### Scenario: Control character in argv
 
@@ -346,12 +360,17 @@ An accepted report carrying `clear=1` SHALL remove the record of its process ID 
 
 ### Requirement: Program resume reports with need
 
-A report that carries a `need` pair and passes every check SHALL NOT create, replace, or remove any record and SHALL NOT update its process ID's last accepted `time`. The daemon SHALL log that the report was not recorded because it carries `need`, with the session, the process ID, and the `need` value. A report carrying `need` that fails a check SHALL be handled like any other failing report.
+A report MAY carry `need`, a list of key names joined by `,`, naming the keys a terminal has to implement for the report to be accepted (Rex Program Resume Protocol). The daemon implements `pid`, `time`, `mac`, `argv`, `cwd`, `clear`, and `need`. When every name in `need` is one of these, the daemon SHALL handle the report as if `need` were absent. When `need` names any other key, or is not one or more key names (`a`–`z`) joined by `,`, the report SHALL fail the content check, so its process ID's records are removed as described in "Program resume report acceptance order", and the daemon SHALL log that the report was rejected because of `need`, with the session, the process ID, and the names it does not implement.
 
-#### Scenario: Report with need
+#### Scenario: Report needing an unimplemented key
 
-- **WHEN** process 4242 holds the record `pi --session 6a7b8c9d-0000-4000-8000-000000000002`, and an otherwise valid report from process 4242 carries `need=confirm` and a different trusted `argv`
-- **THEN** process 4242's record is unchanged, and the log says a report with `need` from process 4242 was not recorded
+- **WHEN** process 4242 holds the record `pi --session 6a7b8c9d-0000-4000-8000-000000000002`, and an otherwise valid report from process 4242 carries `need=later` and a different trusted `argv`
+- **THEN** no record is created for that report, process 4242's record is removed, and the log says a report from process 4242 was rejected because `need` names `later`
+
+#### Scenario: Report needing implemented keys
+
+- **WHEN** an otherwise valid report from a descendant process carries `need=argv,cwd` and a trusted `argv`
+- **THEN** the report is accepted as if it carried no `need`
 
 ### Requirement: Resume trust rules
 

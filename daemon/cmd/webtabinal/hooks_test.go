@@ -155,3 +155,65 @@ func jsonBlock(t *testing.T, out string) map[string]any {
 	}
 	return doc
 }
+
+// Tabghostty: add-precise-agent-resume — agent-resume「Claude Code hook
+// snippet reports the session」(design D11).
+
+func claudeHookCommand(t *testing.T, hooks map[string]any, event string) (string, string) {
+	t.Helper()
+	entries, _ := hooks[event].([]any)
+	if len(entries) != 1 {
+		t.Fatalf("%s entries = %#v, want one", event, hooks[event])
+	}
+	entry, _ := entries[0].(map[string]any)
+	matcher, ok := entry["matcher"].(string)
+	if !ok {
+		t.Fatalf("%s matcher = %#v, want a string", event, entry["matcher"])
+	}
+	inner, _ := entry["hooks"].([]any)
+	if len(inner) != 1 {
+		t.Fatalf("%s inner hooks = %#v", event, entry["hooks"])
+	}
+	h, _ := inner[0].(map[string]any)
+	if h["type"] != "command" {
+		t.Fatalf("%s type = %#v", event, h["type"])
+	}
+	command, _ := h["command"].(string)
+	return matcher, command
+}
+
+func TestHooksPrintClaudeCodeReportsTheSession(t *testing.T) {
+	out, errBuf, code := printHooks(t, []string{"print", "claude"})
+	if code != 0 {
+		t.Fatalf("exit %d stderr %s", code, errBuf)
+	}
+	hooks, _ := jsonBlock(t, out)["hooks"].(map[string]any)
+	matcher, command := claudeHookCommand(t, hooks, "SessionStart")
+	if matcher != "" {
+		t.Fatalf("SessionStart matcher = %q, want empty so every source matches", matcher)
+	}
+	if command != "/opt/tabghostty/bin/tabghostty-daemon resume-report --agent claude" {
+		t.Fatalf("SessionStart command = %q", command)
+	}
+	if _, stop := claudeHookCommand(t, hooks, "Stop"); !strings.HasPrefix(stop, "/opt/tabghostty/bin/tabghostty-daemon notify") {
+		t.Fatalf("Stop command = %q, want notify kept", stop)
+	}
+	if !strings.Contains(out, "resume-report") {
+		t.Fatalf("the note does not mention resume-report:\n%s", out)
+	}
+}
+
+func TestHooksPrintClaudeCodeQuotesTheBinaryPath(t *testing.T) {
+	bin := `/Users/me/My "Apps"\Tabghostty.app/Contents/MacOS/tabghostty-daemon`
+	var out, errBuf strings.Builder
+	if code := runHooksPrint(&out, &errBuf, []string{"print", "claude"}, bin); code != 0 {
+		t.Fatalf("exit %d stderr %s", code, errBuf.String())
+	}
+	hooks, _ := jsonBlock(t, out.String())["hooks"].(map[string]any)
+	if _, command := claudeHookCommand(t, hooks, "SessionStart"); command != bin+" resume-report --agent claude" {
+		t.Fatalf("SessionStart command = %q", command)
+	}
+	if _, command := claudeHookCommand(t, hooks, "Stop"); !strings.HasPrefix(command, bin+" notify") {
+		t.Fatalf("Stop command = %q", command)
+	}
+}

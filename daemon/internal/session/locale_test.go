@@ -85,7 +85,7 @@ func TestShellEnvSetsUTF8LocaleWhenUnset(t *testing.T) {
 	t.Setenv("LC_ALL", "")
 	t.Setenv("LC_CTYPE", "")
 
-	got := shellEnv("sid-1", osc.DarkPalette())
+	got := shellEnv("sid-1", osc.DarkPalette(), "")
 
 	var lang string
 	for _, e := range got {

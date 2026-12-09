@@ -11,13 +11,13 @@ Rex にならい、Claude Code はフック（SessionStart）が会話の ID を
 - **再開レコード**: デーモンがセッションごとに、最後に受理した再開コマンド（`argv`）を 1 件持つ。中身はセッションの一覧に出さず、`resumable`（真偽）だけを足す。
 - **フックの経路（Claude Code）**
   - 新しいサブコマンド `tabghostty-daemon resume-report --agent claude` を足す。SessionStart フックの入力（標準入力の JSON）から会話の ID を読み、`TABGHOSTTY_SESSION_ID` のセッションに報告する。どんな失敗でも終了コード 0 で、2 秒以内に終わり、標準出力には何も書かない。
-  - `hooks print claude` の断片に、SessionStart（matcher は空。`startup`・`resume`・`clear`・`compact` のすべて）を足す。`/clear` で会話の ID が変わっても、毎回上書きする。
+  - `hooks print claude` の断片に、SessionStart（matcher は空。`startup`・`resume`・`clear`・`compact`・`fork` のすべて）を足す。`/clear` で会話の ID が変わっても、毎回上書きする。
   - 新しい API `PUT /api/sessions/{id}/resume` を足す（受理 204、信頼ルールに通らなければ 422、存在しないセッションは 204）。
   - フックの記録は、エージェントが外れてシェルのプロンプトに戻ってから 1.5 秒後に消す。
 - **OSC 7577 の経路（汎用）**
   - セッションごとにトークンを作り、シェルに `OSC7577_TOKEN` として渡す（親の環境から引き継いだものは落とす）。
   - 報告 `ESC ] 7577 ; <body> ST` を、文法 → MAC（SHA-256、トークンを末尾に連結）→ 時刻（±60 秒、`pid` ごとに単調）→ 所有者（セッションのシェルの子孫）→ 中身 → 信頼ルールの順に検証する。MAC と時刻を通った報告を後段で拒否したら、その `pid` のレコードを消す。`clear=1` と所有者の終了でも消す。
-  - `need` 付きの報告は、意味を確かめるまで記録せずにログに残す。デーモンが root で動いているときは受け付けない。
+  - `need`（受理に要るキーの一覧）が、デーモンの実装していないキーを挙げていれば拒否する（Rex の原文どおり）。デーモンが root で動いているときは受け付けない。
 - **信頼ルール**: 届いた `argv` をそのまま信じず、組み込みのルール（`claude --resume <uuid>`、`codex resume <uuid>`、`pi --session <uuid>`）と、利用者が `config.json` に書くルール（`restore.trust`、`restore.trust_disabled`）に語単位で完全に一致するものだけを受け付ける。余分な引数は拒否する。両方の経路と、復元のときの再確認に同じルールを使う。設定画面には出さない。
 - **復元での使い方**
   - 再開レコードのあるエージェントのタブは、`restore.json` の項目に `argv` と `resume_source` を書く。

@@ -472,3 +472,110 @@ func TestRecorderTicksOnItsInterval(t *testing.T) {
 		t.Fatalf("snapshot = %+v, want the ticked write", snap.Sessions)
 	}
 }
+
+// Tabghostty: add-precise-agent-resume — session-restore「Recording resume
+// commands」(design D13, assumptions A13, A14).
+
+const (
+	recUUID  = "0f1c2d3e-0000-4000-8000-000000000001"
+	recUUID2 = "9e8d7c6b-0000-4000-8000-000000000003"
+)
+
+func claudeArgv(id string) []string { return []string{"claude", "--resume", id} }
+
+func TestEntriesCarriesTheResumeRecordOfAgentTabs(t *testing.T) {
+	now := time.Date(2026, 8, 19, 9, 0, 0, 0, time.UTC)
+	got := Entries([]Observed{
+		{Order: 0, Cwd: "/Users/me/proj", Agent: "claude", Argv: claudeArgv(recUUID), ResumeSource: "hook:claude"},
+		{Order: 1, Cwd: "/Users/me/proj", Agent: "claude"},
+	}, nil, now)
+
+	if len(got) != 2 {
+		t.Fatalf("entries = %+v", got)
+	}
+	if got[0].Kind != KindAgent || got[0].Cwd != "/Users/me/proj" ||
+		!reflect.DeepEqual(got[0].Argv, claudeArgv(recUUID)) || got[0].ResumeSource != "hook:claude" {
+		t.Fatalf("entry = %+v, want the record's argv and source at the tab's cwd", got[0])
+	}
+	if got[1].Argv != nil || got[1].ResumeSource != "" {
+		t.Fatalf("entry = %+v, want no argv or resume_source without a record", got[1])
+	}
+}
+
+// Only agent entries carry a recorded command; holding one does not make a
+// tab an agent tab.
+func TestEntriesLeavesTheRecordOffShellEntries(t *testing.T) {
+	now := time.Date(2026, 8, 19, 9, 0, 0, 0, time.UTC)
+	pi := []string{"pi", "--session", recUUID}
+	got := Entries([]Observed{
+		{Order: 0, Cwd: "/a", Agent: "", Argv: pi, ResumeSource: "osc7577"},
+		{Order: 1, Cwd: "/b", Agent: "pi", Argv: pi, ResumeSource: "osc7577"},
+		{Order: 2, Cwd: "/c", Agent: "claude", Argv: claudeArgv(recUUID), ResumeSource: "hook:claude"},
+	}, map[string]string{"claude": ""}, now)
+
+	for _, e := range got {
+		if e.Kind != KindShell || e.Argv != nil || e.ResumeSource != "" || e.Agent != "" {
+			t.Fatalf("entry = %+v, want a shell entry without argv", e)
+		}
+	}
+}
+
+func TestEntriesNormalizesAnEmptyArgv(t *testing.T) {
+	now := time.Date(2026, 8, 19, 9, 0, 0, 0, time.UTC)
+	got := Entries([]Observed{{Order: 0, Cwd: "/a", Agent: "claude", Argv: []string{}, ResumeSource: "hook:claude"}}, nil, now)
+	if got[0].Argv != nil || got[0].ResumeSource != "" {
+		t.Fatalf("entry = %+v, want an empty argv recorded as none", got[0])
+	}
+}
+
+func TestEntriesCopiesArgv(t *testing.T) {
+	now := time.Date(2026, 8, 19, 9, 0, 0, 0, time.UTC)
+	argv := claudeArgv(recUUID)
+	got := Entries([]Observed{{Order: 0, Cwd: "/a", Agent: "claude", Argv: argv, ResumeSource: "hook:claude"}}, nil, now)
+	argv[2] = "tampered"
+	if got[0].Argv[2] != recUUID {
+		t.Fatal("the entry shares the observed argv")
+	}
+}
+
+func TestRecorderWritesWhenTheResumeRecordChanges(t *testing.T) {
+	h := newRecorderHarness(t, []Observed{{Order: 0, Cwd: "/a", Agent: "claude", Argv: claudeArgv(recUUID), ResumeSource: "hook:claude"}})
+	h.tick()
+	if snap := h.load(); !reflect.DeepEqual(snap.Sessions[0].Argv, claudeArgv(recUUID)) {
+		t.Fatalf("snapshot = %+v, want the first conversation", snap.Sessions)
+	}
+
+	h.setObserved([]Observed{{Order: 0, Cwd: "/a", Agent: "claude", Argv: claudeArgv(recUUID2), ResumeSource: "hook:claude"}})
+	h.tick()
+	if snap := h.load(); !reflect.DeepEqual(snap.Sessions[0].Argv, claudeArgv(recUUID2)) {
+		t.Fatalf("snapshot = %+v, want the conversation after /clear", snap.Sessions)
+	}
+
+	h.setObserved([]Observed{{Order: 0, Cwd: "/a", Agent: "claude"}})
+	h.tick()
+	snap := h.load()
+	if snap.Sessions[0].Argv != nil || snap.Sessions[0].ResumeSource != "" {
+		t.Fatalf("snapshot = %+v, want the removed record gone", snap.Sessions)
+	}
+	raw, err := os.ReadFile(h.path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(raw), `"argv"`) || strings.Contains(string(raw), `"resume_source"`) {
+		t.Fatalf("file = %s, want no argv or resume_source key", raw)
+	}
+}
+
+func TestRecorderDoesNotRewriteForAnEmptyArgv(t *testing.T) {
+	h := newRecorderHarness(t, []Observed{{Order: 0, Cwd: "/a", Agent: "claude"}})
+	h.tick()
+	before := h.modTime()
+
+	h.setObserved([]Observed{{Order: 0, Cwd: "/a", Agent: "claude", Argv: []string{}}})
+	h.clock.Advance(time.Minute)
+	h.tick()
+
+	if got := h.modTime(); !got.Equal(before) {
+		t.Fatalf("snapshot was rewritten at %v (was %v) for an empty argv", got, before)
+	}
+}
