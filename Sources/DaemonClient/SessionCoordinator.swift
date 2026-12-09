@@ -46,7 +46,9 @@ final class ControllerRegistry: Sendable {
 ///
 /// - 一覧にあるセッションはすべて attach し、裏のタブも端末を更新し続ける（spec: terminal-session
 ///   「All sessions stay attached」、phase3 design D1）。タブを切り替えても replay はしない。
-/// - `replay` / `output` / `attach_overflow` は、受信ループから直接、そのセッションの `TerminalController` に渡す。
+/// - `replay` / `output` / Terminal Snapshot / `attach_overflow` は、受信ループから直接、そのセッションの `TerminalController` に渡す。
+/// - attach（新しいセッション、再接続、`attach_overflow`）では、接続の `caps` に自分の libghostty-vt と同じ版の
+///   `snapshot:<版>` があるときだけ Snapshot を求める（spec: daemon-connection「Binary output frames」、snapshot-attach design D4）。
 /// - デーモンの対応機能（`hello` の `caps`）は接続ごとに入れ直す。接続の始まりと終わりで空に戻し、
 ///   届いた `hello` を `SessionStore` に反映する（spec: daemon-connection「Capabilities handshake」）。
 /// - `sessions` / `state` / `agent_state` / `notify` は `SessionStore` に反映する。`sessions` を受け取ったら、
@@ -59,6 +61,10 @@ final class ControllerRegistry: Sendable {
 @MainActor
 public final class SessionCoordinator {
     public typealias ControllerFactory = @MainActor (_ sid: String, _ sink: any TerminalFrameSink) throws -> TerminalController
+
+    /// 受け取った対応機能（`hello` の `caps`）を残す（`log stream --level debug` で、版ずれのときに
+    /// `snapshot:` が無いことを確かめられる。snapshot-attach tasks 11）。
+    private nonisolated static let log = Logger(subsystem: "com.tabghostty.app", category: "connection")
 
     public let store: SessionStore
     public let connection: WSConnection
@@ -175,12 +181,19 @@ public final class SessionCoordinator {
             registry[sid]?.enqueueReplay(data, done: done)
         case .output(let sid, let data):
             registry[sid]?.enqueueOutput(data)
+        case .snapshot(let sid, let data, let done):
+            // replay と同じく、書き込み（差し替え）は待たない。チャンクの順序はそのセッションの端末が保つ。
+            registry[sid]?.enqueueSnapshot(data, done: done)
         case .error(let sid, let code, let message):
             if code == "attach_overflow", let sid, let controller = registry[sid] {
-                await controller.handleAttachOverflow()
+                let snapshot = await MainActor.run { self.snapshotVersion }
+                await controller.handleAttachOverflow(snapshot: snapshot)
             }
             await MainActor.run { self.onTransientMessage?(message) }
         case .hello, .sessions, .state, .agentState, .notify:
+            if case .hello(let caps) = frame {
+                Self.log.debug("hello caps=\(caps.sorted().joined(separator: ","), privacy: .public)")
+            }
             // 新しく attach するセッションは、次のフレームを処理する前に attach しておく。
             let work = await MainActor.run { self.apply(frame) }
             for controller in work.attach {
@@ -252,10 +265,18 @@ public final class SessionCoordinator {
     }
 
     private nonisolated func attach(_ controller: TerminalController) async {
-        if let grid = await MainActor.run(body: { self.viewGrid }) {
+        let (grid, snapshot) = await MainActor.run { (self.viewGrid, self.snapshotVersion) }
+        if let grid {
             await controller.setViewGrid(grid)
         }
-        await controller.attach()
+        await controller.attach(snapshot: snapshot)
+    }
+
+    /// attach で求める Terminal Snapshot の版。今の接続の `caps` に、自分の libghostty-vt と完全に同じ版の
+    /// `snapshot:<版>` があるときだけ、その版を返す（`hello` を送らないデーモン、純 Go のデーモン、版の違うデーモンなら nil）。
+    var snapshotVersion: String? {
+        let version = GhosttySystem.libraryVersion
+        return store.capabilities.contains("snapshot:" + version) ? version : nil
     }
 
     /// 指定したセッションをアクティブにする。端末が既にあれば replay せずにそのまま表示し、

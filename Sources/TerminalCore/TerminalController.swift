@@ -4,7 +4,8 @@ import os
 
 /// `TerminalController` がデーモンへ送るフレーム。
 public enum TerminalOutgoingFrame: Equatable, Sendable {
-    case attach(sid: String)
+    /// `snapshot` は、Terminal Snapshot を求めるときの libghostty-vt の版（求めなければ nil。snapshot-attach design D4）。
+    case attach(sid: String, snapshot: String? = nil)
     case input(sid: String, bytes: [UInt8])
     case resize(sid: String, cols: Int, rows: Int)
 }
@@ -60,7 +61,7 @@ public actor TerminalController {
     public enum Phase: Sendable, Equatable {
         /// attach していない（起動直後・切断中）。
         case detached
-        /// attach を送り、replay を受け取っている。端末の応答もキー入力も送らない。
+        /// attach を送り、replay か Terminal Snapshot を受け取っている。端末の応答もキー入力も送らない。
         case replaying
         /// replay が終わった。output を書き込み、入力と端末の応答を送る。
         case live
@@ -82,7 +83,8 @@ public actor TerminalController {
     }
 
     public nonisolated let sid: String
-    private let terminal: VTTerminal
+    /// 端末。Snapshot で attach したら、Snapshot から作った端末に差し替える（snapshot-attach design D4）。
+    private var terminal: VTTerminal
     private let sink: any TerminalFrameSink
     /// 既定の配色。配色を切り替えたら差し替え、attach のたびに設定し直す。
     private var colors: TerminalColorConfiguration?
@@ -102,6 +104,12 @@ public actor TerminalController {
     private nonisolated let renderGate = OSAllocatedUnfairLock(initialState: RenderGate())
     /// 同期出力の保留を始めるたびに増える（古い保留のタイムアウトを無視する）。
     private var renderHoldGeneration = 0
+
+    // Terminal Snapshot での attach（spec: terminal-session「Attach starts a fresh replay」、snapshot-attach design D4）
+    /// 受け取り中の Snapshot（最後のチャンクまで端末には書かない）。attach し直すか、接続が切れたら捨てる。
+    private var snapshotBuffer: [UInt8] = []
+    /// Snapshot をデコードできなかった。このコントローラ（セッション）では、以後 Snapshot を求めない。
+    private var snapshotDisabled = false
 
     // 検索（spec: terminal-search、phase5 design D5）
     private var searchQuery = ""
@@ -157,10 +165,12 @@ public actor TerminalController {
     enum Incoming: Sendable {
         case replay([UInt8], done: Bool)
         case output([UInt8])
+        /// Terminal Snapshot のチャンク（`done` なら最後のチャンク）。
+        case snapshot([UInt8], done: Bool)
 
         var count: Int {
             switch self {
-            case .replay(let bytes, _), .output(let bytes): return bytes.count
+            case .replay(let bytes, _), .output(let bytes), .snapshot(let bytes, _): return bytes.count
             }
         }
     }
@@ -222,13 +232,17 @@ public actor TerminalController {
 
     // MARK: - ライフサイクル（spec: terminal-session）
 
-    /// 端末をリセットしてから `attach` を送り、replay を待つ。
+    /// 端末をリセットしてから `attach` を送り、replay か Terminal Snapshot を待つ。
     /// 切断中で送れなければ detached のままにする（再接続したときに attach し直す）。
+    ///
+    /// - Parameter snapshot: Snapshot を求めるときの libghostty-vt の版（デーモンの `caps` に同じ版があるときだけ渡す。
+    ///   spec: daemon-connection「Binary output frames」）。このセッションで Snapshot をデコードできなかったことがあれば付けない
     @discardableResult
-    public func attach() -> Bool {
+    public func attach(snapshot: String? = nil) -> Bool {
         _ = drainInput()
         // 積んである出力は attach より前のもので、replay に含まれる。書き込みの途中なら、そこで止める。
         discardIncoming()
+        snapshotBuffer = []
         writeEpoch += 1
         terminal.reset()
         if let colors {
@@ -246,10 +260,13 @@ public actor TerminalController {
         forceFullSnapshot = true
         markRenderPending()
 
-        guard sink.enqueue(.attach(sid: sid)) else {
+        let requested = snapshotDisabled ? nil : snapshot
+        guard sink.enqueue(.attach(sid: sid, snapshot: requested)) else {
             phase = .detached
             return false
         }
+        // 版ずれのときに Snapshot を求めていないことを `log stream --level debug` で確かめられるようにする（snapshot-attach tasks 11）。
+        Self.log.debug("attach (sid=\(self.sid, privacy: .public), snapshot=\(requested ?? "none", privacy: .public))")
         phase = .replaying
         return true
     }
@@ -265,6 +282,11 @@ public actor TerminalController {
     /// `output` フレームを積む（`enqueueReplay` と同じ）。
     public nonisolated func enqueueOutput(_ bytes: [UInt8]) {
         enqueueIncoming(.output(bytes))
+    }
+
+    /// Terminal Snapshot のチャンク（`0x04` / `0x05`）を積む（`enqueueReplay` と同じ）。
+    public nonisolated func enqueueSnapshot(_ bytes: [UInt8], done: Bool) {
+        enqueueIncoming(.snapshot(bytes, done: done))
     }
 
     /// 積んだまま、まだ書き込んでいない出力のバイト数。
@@ -310,6 +332,8 @@ public actor TerminalController {
                 await receiveReplay(bytes, done: done, countedAsPending: true)
             case .output(let bytes):
                 await receiveOutput(bytes, countedAsPending: true)
+            case .snapshot(let bytes, let done):
+                receiveSnapshot(bytes, done: done, countedAsPending: true)
             }
             await Task.yield()
         }
@@ -334,8 +358,80 @@ public actor TerminalController {
         }
         guard await write(bytes, countedAsPending: countedAsPending) else { return }
         if done {
+            Self.log.debug("live after the replay (sid=\(self.sid, privacy: .public))")
             phase = .live
             sendViewSize()
+        }
+    }
+
+    /// Terminal Snapshot のチャンクを受け取る（spec: terminal-session「Attach starts a fresh replay」）。
+    ///
+    /// 最後のチャンクまでは溜めるだけで、端末には書かない。最後のチャンクで Snapshot から端末を作って差し替え、
+    /// live に移ってビューのグリッドサイズで `resize` を送る。デコードできなければ、Snapshot を捨てて、
+    /// Snapshot を求めずに attach し直す（以後このセッションでは求めない）。replay 中（attach の応答待ち）以外で
+    /// 届いた Snapshot は、前の attach の残りなので捨てる。
+    public func receiveSnapshot(_ bytes: [UInt8], done: Bool) {
+        receiveSnapshot(bytes, done: done, countedAsPending: false)
+    }
+
+    private func receiveSnapshot(_ bytes: [UInt8], done: Bool, countedAsPending: Bool) {
+        if countedAsPending { consumePending(bytes.count) }
+        guard phase == .replaying else { return }
+        snapshotBuffer.append(contentsOf: bytes)
+        guard done else { return }
+        let snapshot = snapshotBuffer
+        snapshotBuffer = []
+        let restored: VTTerminal
+        do {
+            restored = try VTTerminal(
+                snapshot: snapshot,
+                maxScrollback: terminal.maxScrollback,
+                cellWidthPx: viewGrid?.cellWidthPx ?? terminal.cellWidthPx,
+                cellHeightPx: viewGrid?.cellHeightPx ?? terminal.cellHeightPx
+            )
+        } catch {
+            Self.log.error(
+                "terminal snapshot could not be decoded (sid=\(self.sid, privacy: .public), \(snapshot.count, privacy: .public) bytes): \(String(describing: error), privacy: .public); attaching with the replay"
+            )
+            snapshotDisabled = true
+            attach()
+            return
+        }
+        replaceTerminal(with: restored)
+        Self.log.debug("live after restoring a terminal snapshot (sid=\(self.sid, privacy: .public), \(snapshot.count, privacy: .public) bytes)")
+        phase = .live
+        sendViewSize()
+    }
+
+    /// 端末を Snapshot から作った端末に差し替え、新しい端末と同じ設定を当て直す（snapshot-attach design D4）。
+    ///
+    /// 古い端末と、その上のエンコーダ・検索・選択・描画の読み取りは、古い `VTTerminal` ごと手放す。
+    /// 差し替えの間に出た effect（サイズの報告など）は捨てる（まだ replay 中なので、応答もクリップボードも送らない）。
+    private func replaceTerminal(with restored: VTTerminal) {
+        terminal = restored
+        if let colors {
+            try? terminal.setColors(colors)
+        }
+        _ = terminal.takeEffects()
+        if let viewGrid, viewGrid.cols != terminal.cols || viewGrid.rows != terminal.rows
+            || viewGrid.cellWidthPx != terminal.cellWidthPx || viewGrid.cellHeightPx != terminal.cellHeightPx {
+            do {
+                try terminal.resize(
+                    cols: viewGrid.cols, rows: viewGrid.rows, cellWidthPx: viewGrid.cellWidthPx, cellHeightPx: viewGrid.cellHeightPx
+                )
+            } catch {
+                Self.log.error(
+                    "resize of the restored terminal failed (sid=\(self.sid, privacy: .public)): \(String(describing: error), privacy: .public)"
+                )
+            }
+            _ = terminal.takeEffects()
+        }
+        refreshInputModes()
+        updateRenderHold()
+        forceFullSnapshot = true
+        markRenderPending()
+        if !searchQuery.isEmpty {
+            refreshSearchMatches()
         }
     }
 
@@ -383,18 +479,20 @@ public actor TerminalController {
         incoming.withLock { $0.pendingBytes = max(0, $0.pendingBytes - count) }
     }
 
-    /// `attach_overflow` を受けたら、リセットして最初から attach し直す。
+    /// `attach_overflow` を受けたら、リセットして最初から attach し直す（Snapshot はほかの attach と同じ条件で求める。
+    /// spec: terminal-session「Recover from attach overflow」）。
     @discardableResult
-    public func handleAttachOverflow() -> Bool {
-        attach()
+    public func handleAttachOverflow(snapshot: String? = nil) -> Bool {
+        attach(snapshot: snapshot)
     }
 
     /// 接続が切れた。再接続して attach し直すまで、入力と端末の応答は送らない。
     public func connectionLost() {
         phase = .detached
         _ = drainInput()
-        // 積んである出力は捨てる（attach し直すと replay で最初から受け取る）。
+        // 積んである出力は捨てる（attach し直すと replay か Snapshot で最初から受け取る）。
         discardIncoming()
+        snapshotBuffer = []
         writeEpoch += 1
     }
 

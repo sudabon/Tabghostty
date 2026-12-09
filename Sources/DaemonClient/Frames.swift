@@ -171,6 +171,8 @@ public enum ServerFrame: Equatable, Sendable {
     case agentState(AgentStateUpdate)
     case replay(sid: String, data: [UInt8], done: Bool)
     case output(sid: String, data: [UInt8])
+    /// Terminal Snapshot のチャンク（バイナリの `0x04` / `0x05`。`done` なら最後のチャンク。snapshot-attach design D4）。
+    case snapshot(sid: String, data: [UInt8], done: Bool)
     case error(sid: String?, code: String?, message: String)
     /// `kind` は `agent_done` などの種類（無ければ nil）。通知の文面を作るときだけ使う（add-program-status）。
     case notify(sid: String, title: String, body: String, kind: String? = nil)
@@ -291,13 +293,17 @@ public enum ServerFrame: Equatable, Sendable {
     /// バイナリのメッセージの種類（byte 0）。
     ///
     /// 形式は spec: bundled-daemon「Binary output frames format」（同梱のデーモン `daemon/internal/server/ws_binary.go`）:
-    /// `byte 0` 種類 / `byte 1` sid の長さ N / `byte 2..<2+N` sid（ASCII）/ 残り PTY のバイト列。
+    /// `byte 0` 種類 / `byte 1` sid の長さ N / `byte 2..<2+N` sid（ASCII）/ 残り PTY のバイト列か Snapshot の一部。
     enum BinaryKind: UInt8 {
         case output = 0x01
         /// replay の途中のチャンク。
         case replay = 0x02
         /// replay の最後のチャンク（JSON の `done: true`）。
         case replayDone = 0x03
+        /// Terminal Snapshot の途中のチャンク（attach で `snapshot` を付けたときだけ届く。snapshot-attach design D3）。
+        case snapshot = 0x04
+        /// Terminal Snapshot の最後のチャンク。
+        case snapshotDone = 0x05
     }
 
     /// バイナリの WebSocket メッセージを読む。
@@ -325,6 +331,8 @@ public enum ServerFrame: Equatable, Sendable {
         case .output: return .output(sid: sid, data: payload)
         case .replay: return .replay(sid: sid, data: payload, done: false)
         case .replayDone: return .replay(sid: sid, data: payload, done: true)
+        case .snapshot: return .snapshot(sid: sid, data: payload, done: false)
+        case .snapshotDone: return .snapshot(sid: sid, data: payload, done: true)
         }
     }
 }
@@ -337,16 +345,19 @@ extension TerminalOutgoingFrame {
         var cols: Int?
         var rows: Int?
         var binary: Bool?
+        /// Terminal Snapshot を求めるときの libghostty-vt の版。nil なら JSON に出さない。
+        var snapshot: String?
     }
 
     /// デーモンへ送る JSON（`{"t":"attach","sid":…}` など）。
     public func encodedJSON() -> Data {
         let body: Body
         switch self {
-        case .attach(let sid):
+        case .attach(let sid, let snapshot):
             // output / replay をバイナリのメッセージで受け取れることを宣言する。対応していないデーモンは
             // このフィールドを無視して JSON で送ってくるので、どちらで動くかは判定しない（phase6 design D4）。
-            body = Body(t: "attach", sid: sid, binary: true)
+            // `snapshot` は `caps` に同じ版があるときだけ付く（snapshot-attach design D3 / D4）。
+            body = Body(t: "attach", sid: sid, binary: true, snapshot: snapshot)
         case .input(let sid, let bytes):
             body = Body(t: "input", sid: sid, data: Data(bytes).base64EncodedString())
         case .resize(let sid, let cols, let rows):

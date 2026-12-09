@@ -1,18 +1,30 @@
 // Tabghostty: binary output frames (openspec/changes/phase6-daemon-ghostty-screen design D3,
-// spec bundled-daemon "Binary output frames format"). Not part of upstream webtabinal;
-// see daemon/UPSTREAM.md for the matching changes in ws.go.
+// spec bundled-daemon "Binary output frames format"), and the terminal snapshot frames of
+// snapshot attach (openspec/changes/snapshot-attach design D3, spec bundled-daemon "Snapshot
+// attach"). Not part of upstream webtabinal; see daemon/UPSTREAM.md for the matching changes in
+// ws.go.
 //
 // A client that attaches a session with {"t":"attach","sid":…,"binary":true} receives that
-// session's replay and output as binary WebSocket messages:
+// session's replay or terminal snapshot, and its output, as binary WebSocket messages:
 //
-//	byte 0      kind: 0x01 output, 0x02 replay chunk (more follow), 0x03 final replay chunk
+//	byte 0      kind (below)
 //	byte 1      sid length N (1–255)
 //	byte 2..2+N sid (ASCII)
-//	rest        raw PTY bytes
+//	rest        payload
 //
-// Every other frame stays JSON. Binary frames share the client's send queue with JSON
-// frames; writeClient tells them apart by the first byte, because json.Marshal output
-// never starts with a byte in 0x01–0x03.
+//	kind  meaning                                 payload
+//	0x01  output                                  raw PTY bytes
+//	0x02  replay chunk, more follow               raw PTY bytes
+//	0x03  final replay chunk                      raw PTY bytes
+//	0x04  terminal snapshot chunk, more follow    the next piece of the snapshot
+//	0x05  final terminal snapshot chunk           the last piece of the snapshot
+//
+// Replay and snapshot payloads are at most 1 MiB each. The 0x04 payloads followed by the 0x05
+// payload, joined in order, are exactly the libghostty-vt terminal snapshot; a snapshot is sent
+// only when the same attach also carried "snapshot" with the daemon's libghostty-vt version
+// (ws.go). Every other frame stays JSON. Binary frames share the client's send queue with JSON
+// frames; writeClient tells them apart by the first byte, because json.Marshal output never
+// starts with a byte in 0x01–0x05.
 
 package server
 
@@ -26,12 +38,18 @@ const (
 	binaryKindOutput     byte = 0x01
 	binaryKindReplay     byte = 0x02
 	binaryKindReplayDone byte = 0x03
+	// Tabghostty: snapshot-attach design D3.
+	binaryKindSnapshot     byte = 0x04
+	binaryKindSnapshotDone byte = 0x05
 )
 
 // binaryReplayChunk is the replay chunk size for binary frames. They carry raw bytes (no
 // base64) and Tabghostty accepts messages up to 16 MiB, so a full 5 MiB ring is 5 frames
 // instead of the 214 that the JSON path's 24 KiB chunks need.
 const binaryReplayChunk = 1 << 20
+
+// binarySnapshotChunk is the largest terminal snapshot payload per message.
+const binarySnapshotChunk = 1 << 20
 
 // binarySID reports whether sid fits the binary frame header (ASCII, 1–255 bytes).
 func binarySID(sid string) bool {
@@ -54,9 +72,10 @@ func binaryFrame(kind byte, sid string, data []byte) []byte {
 	return append(b, data...)
 }
 
-// wsMessageType picks the WebSocket message type for a queued frame.
+// wsMessageType picks the WebSocket message type for a queued frame: binary for a first byte
+// in 0x01–0x05, text (JSON) otherwise.
 func wsMessageType(b []byte) int {
-	if len(b) > 0 && b[0] >= binaryKindOutput && b[0] <= binaryKindReplayDone {
+	if len(b) > 0 && b[0] >= binaryKindOutput && b[0] <= binaryKindSnapshotDone {
 		return websocket.BinaryMessage
 	}
 	return websocket.TextMessage
@@ -119,6 +138,27 @@ func waitForSendRoom(c *wsClient) bool {
 		}
 	}
 	return true
+}
+
+// sendSnapshotBinary sends a terminal snapshot as 0x04 chunks ending with a 0x05 chunk; a
+// snapshot of at most binarySnapshotChunk bytes is a single 0x05 message. Like
+// sendReplayBinary, it runs on the client's read goroutine and waits for room in the send
+// queue before each chunk.
+func (h *Hub) sendSnapshotBinary(c *wsClient, sid string, snap []byte) {
+	for i := 0; i < len(snap); i += binarySnapshotChunk {
+		end := i + binarySnapshotChunk
+		if end > len(snap) {
+			end = len(snap)
+		}
+		kind := binaryKindSnapshot
+		if end >= len(snap) {
+			kind = binaryKindSnapshotDone
+		}
+		if !waitForSendRoom(c) {
+			return
+		}
+		h.sendBytes(c, binaryFrame(kind, sid, snap[i:end]))
+	}
 }
 
 // sendOutputBinary sends live output as a 0x01 message.

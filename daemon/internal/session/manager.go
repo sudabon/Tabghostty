@@ -199,6 +199,9 @@ func (m *Manager) Create(cwd string) (*Session, error) {
 		RingBufferBytes: cfg.RingBufferBytes,
 		Palette:         osc.PaletteFor(cfg.ResolvedTheme()),
 		Logger:          m.logger,
+		// Tabghostty: snapshot-attach design D1. Fixed for the session's
+		// lifetime; a later settings change applies to new sessions.
+		ScrollbackLines: cfg.ScrollbackLines,
 		ProgramStatusEnabled: func() bool {
 			st := m.cfg.Get().State
 			return st.Enabled && st.ProgramStatus

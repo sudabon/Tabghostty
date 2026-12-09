@@ -1,7 +1,9 @@
 //go:build ghostty
 
 // Tabghostty: libghostty-vt screen model (openspec/changes/phase6-daemon-ghostty-screen design D1).
-// Not part of upstream webtabinal; see daemon/UPSTREAM.md.
+// The terminal also keeps the session's scrollback and unfinished sequences so that its state can
+// be encoded as a terminal snapshot for attach, and compresses that scrollback once idle
+// (openspec/changes/snapshot-attach design D1). Not part of upstream webtabinal; see daemon/UPSTREAM.md.
 
 package vtscreen
 
@@ -23,6 +25,23 @@ func LibraryVersion() string {
 	return libghostty.Version()
 }
 
+// TerminalSnapshotSupported reports whether this build's screen model can encode libghostty-vt
+// terminal snapshots (TerminalEncoder): it can whenever libghostty-vt is linked.
+// Tabghostty: snapshot-attach design D1.
+func TerminalSnapshotSupported() bool {
+	return LibraryVersion() != ""
+}
+
+const (
+	// continuationMaxBytes bounds the unfinished escape sequence or UTF-8 character the terminal
+	// keeps for snapshots. It covers a Kitty graphics chunk and ordinary OSC 52 / OSC 8 strings;
+	// a longer unfinished sequence makes encoding fail until it ends, and that attach falls back
+	// to the replay (snapshot-attach design D1, docs/adr/0002-snapshot-attach.md 1.2).
+	continuationMaxBytes = 64 << 10
+	// defaultCompressAfter is how long a terminal stays idle before its scrollback is compressed.
+	defaultCompressAfter = 30 * time.Second
+)
+
 // Open constructs a libghostty-vt backed screen with logging and geometry options.
 func Open(opts Options) (Screen, error) {
 	return openGhostty(opts)
@@ -41,10 +60,23 @@ func openGhostty(opts Options) (screen Screen, err error) {
 	}()
 	// No effects are registered, so terminal replies (DA/DSR/...) are dropped
 	// like drainEmulatorReplies does for the charmbracelet model.
-	term, terr := libghostty.NewTerminal(
+	// Tabghostty: snapshot-attach design D1. libghostty's default byte limit
+	// (about one page) would cap the scrollback first, so it is lifted whenever
+	// lines are kept, as Tabghostty's VTTerminal.setMaxScrollback does.
+	// Continuation tracking starts with the terminal, so it can be encoded at
+	// any point of the byte stream.
+	termOpts := []libghostty.TerminalOption{
 		libghostty.WithSize(uint16(opts.Cols), uint16(opts.Rows)),
 		libghostty.WithMaxScrollbackLines(0),
-	)
+		libghostty.WithContinuationMaxBytes(continuationMaxBytes),
+	}
+	if opts.ScrollbackLines > 0 {
+		termOpts = append(termOpts,
+			libghostty.WithMaxScrollbackBytes(^uint(0)),
+			libghostty.WithMaxScrollbackLines(uint(opts.ScrollbackLines)),
+		)
+	}
+	term, terr := libghostty.NewTerminal(termOpts...)
 	if terr != nil {
 		logFailure(opts.Logger, opts.Name, "construct", terr, defaultFailLogInterval, new(time.Time))
 		return nil, ErrUnavailable
@@ -60,6 +92,10 @@ func openGhostty(opts Options) (screen Screen, err error) {
 		logger:          opts.Logger,
 		name:            opts.Name,
 		failLogInterval: defaultFailLogInterval,
+		compressAfter:   opts.CompressAfter,
+	}
+	if s.compressAfter <= 0 {
+		s.compressAfter = defaultCompressAfter
 	}
 	return s, nil
 }
@@ -83,7 +119,25 @@ type ghosttyScreen struct {
 	name            string
 	failLogInterval time.Duration
 	lastFailLog     time.Time
+
+	// Idle compression (snapshot-attach design D1): compressTimer fires
+	// compressAfter after the last Feed. compressedActivity is the terminal's
+	// compression activity token right after the last compression, so an idle
+	// terminal that has not changed since is not compressed again.
+	// compressDisabled stops further attempts once compression turned out to
+	// be unsupported or failed. compressions counts the compressions (tests).
+	compressAfter      time.Duration
+	compressTimer      *time.Timer
+	compressedActivity uint64
+	compressedOnce     bool
+	compressDisabled   bool
+	compressions       int
 }
+
+var (
+	_ TerminalEncoder        = (*ghosttyScreen)(nil)
+	_ TerminalMemoryReporter = (*ghosttyScreen)(nil)
+)
 
 func (s *ghosttyScreen) Feed(data []byte) (err error) {
 	s.mu.Lock()
@@ -108,7 +162,109 @@ func (s *ghosttyScreen) Feed(data []byte) (err error) {
 		s.term.VTWrite(chunk)
 		s.dirty = true
 	}
+	s.scheduleCompressionLocked()
 	return nil
+}
+
+// EncodeTerminalSnapshot encodes the terminal's complete state (snapshot-attach design D1).
+// Encoding does not decompress compressed scrollback for good, so it does not undo idle
+// compression.
+func (s *ghosttyScreen) EncodeTerminalSnapshot() (snap []byte, err error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closed || !s.available {
+		return nil, ErrUnavailable
+	}
+	defer func() {
+		if rec := recover(); rec != nil {
+			s.markUnavailableLocked("panic", rec)
+			snap, err = nil, ErrUnavailable
+		}
+	}()
+	snap, err = s.term.Snapshot()
+	if err != nil {
+		return nil, fmt.Errorf("vtscreen: encode terminal snapshot: %w", err)
+	}
+	if len(snap) == 0 {
+		return nil, fmt.Errorf("vtscreen: encode terminal snapshot: empty snapshot")
+	}
+	return snap, nil
+}
+
+// scheduleCompressionLocked (re)starts the idle timer after a Feed.
+func (s *ghosttyScreen) scheduleCompressionLocked() {
+	if s.compressDisabled {
+		return
+	}
+	if s.compressTimer == nil {
+		s.compressTimer = time.AfterFunc(s.compressAfter, s.compressIdle)
+		return
+	}
+	s.compressTimer.Reset(s.compressAfter)
+}
+
+// compressIdle compresses the scrollback of a terminal that received no output for
+// compressAfter. It runs on the timer's goroutine.
+func (s *ghosttyScreen) compressIdle() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closed || !s.available || s.compressDisabled {
+		return
+	}
+	defer func() {
+		if rec := recover(); rec != nil {
+			s.markUnavailableLocked("panic", rec)
+		}
+	}()
+	activity, err := s.term.CompressionActivity()
+	if err == nil && s.compressedOnce && activity == s.compressedActivity {
+		return
+	}
+	result, err := s.term.Compress(libghostty.TerminalCompressionFull)
+	if err != nil || result == libghostty.TerminalCompressionUnsupported {
+		s.compressDisabled = true
+		detail := any(err)
+		if err == nil {
+			detail = "unsupported"
+		}
+		if s.logger != nil {
+			s.logger.Printf("vtscreen %s: scrollback compression disabled: %v", s.name, detail)
+		}
+		return
+	}
+	s.compressions++
+	if activity, err := s.term.CompressionActivity(); err == nil {
+		s.compressedActivity = activity
+		s.compressedOnce = true
+	}
+}
+
+// TerminalMemoryBytes reports the memory libghostty-vt holds for the terminal (TerminalMemoryReporter).
+func (s *ghosttyScreen) TerminalMemoryBytes() (n uint64, err error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closed || !s.available {
+		return 0, ErrUnavailable
+	}
+	defer func() {
+		if rec := recover(); rec != nil {
+			s.markUnavailableLocked("panic", rec)
+			n, err = 0, ErrUnavailable
+		}
+	}()
+	usage, err := s.term.MemoryUsage()
+	if err != nil {
+		return 0, err
+	}
+	total := usage.Total()
+	return total.ResidentBytes + total.ImageBytes, nil
+}
+
+// compressionCount reports how many times the terminal was compressed (tests).
+func (s *ghosttyScreen) compressionCount() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.compressions
 }
 
 func (s *ghosttyScreen) Resize(cols, rows int) (err error) {
@@ -199,6 +355,9 @@ func (s *ghosttyScreen) Close() error {
 	}
 	s.closed = true
 	s.available = false
+	if s.compressTimer != nil {
+		s.compressTimer.Stop()
+	}
 	s.term.Close()
 	return nil
 }

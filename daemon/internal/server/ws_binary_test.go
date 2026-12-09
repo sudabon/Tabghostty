@@ -55,7 +55,7 @@ func TestBinaryFramesMatchTheSharedVectors(t *testing.T) {
 		kinds[v.Kind] = true
 	}
 	// Every kind the encoder uses has a vector (a renumbered kind fails here).
-	for _, kind := range []byte{binaryKindOutput, binaryKindReplay, binaryKindReplayDone} {
+	for _, kind := range []byte{binaryKindOutput, binaryKindReplay, binaryKindReplayDone, binaryKindSnapshot, binaryKindSnapshotDone} {
 		if !kinds[kind] {
 			t.Errorf("no shared vector for kind %#x", kind)
 		}
@@ -86,9 +86,15 @@ func TestMessageTypeFollowsFirstByte(t *testing.T) {
 	if wsMessageType([]byte(`{"t":"output"}`)) != websocket.TextMessage {
 		t.Fatal("JSON must be a text message")
 	}
-	for _, kind := range []byte{binaryKindOutput, binaryKindReplay, binaryKindReplayDone} {
+	for _, kind := range []byte{binaryKindOutput, binaryKindReplay, binaryKindReplayDone, binaryKindSnapshot, binaryKindSnapshotDone} {
 		if wsMessageType(binaryFrame(kind, "s", []byte("x"))) != websocket.BinaryMessage {
 			t.Fatalf("kind %#x must be a binary message", kind)
+		}
+	}
+	// Tabghostty: snapshot-attach. Bytes past the last kind are not binary frames.
+	for _, b := range [][]byte{{0x00}, {0x06}, []byte(`{"t":"state"}`), nil} {
+		if wsMessageType(b) != websocket.TextMessage {
+			t.Fatalf("%q must be a text message", b)
 		}
 	}
 }

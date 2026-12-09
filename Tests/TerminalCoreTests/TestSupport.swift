@@ -1,3 +1,4 @@
+import GhosttyVt
 import os
 @testable import TerminalCore
 
@@ -34,3 +35,34 @@ final class RecordingSink: TerminalFrameSink, @unchecked Sendable {
 }
 
 func bytes(_ string: String) -> [UInt8] { Array(string.utf8) }
+
+// MARK: - Terminal Snapshot（snapshot-attach）
+
+/// デーモンの端末と同じく、書きかけのシーケンスを記録する（continuation の上限はデーモンと同じ 64 KiB）。
+func enableContinuation(_ terminal: VTTerminal) throws {
+    var limit = UInt(64 * 1024)
+    try VTTerminal.check(
+        ghostty_terminal_set(terminal.handle, GHOSTTY_TERMINAL_OPT_CONTINUATION_MAX_BYTES, &limit),
+        "ghostty_terminal_set(CONTINUATION_MAX_BYTES)"
+    )
+}
+
+/// 端末の Snapshot をエンコードする（デーモンの `EncodeTerminalSnapshot` と同じ関数）。
+func encodeSnapshot(_ terminal: VTTerminal) throws -> [UInt8] {
+    var pointer: UnsafeMutablePointer<UInt8>?
+    var length = 0
+    try VTTerminal.check(ghostty_snapshot_encode_alloc(terminal.handle, nil, &pointer, &length), "ghostty_snapshot_encode_alloc")
+    defer { ghostty_free(nil, pointer, length) }
+    guard let pointer else { return [] }
+    return Array(UnsafeBufferPointer(start: pointer, count: length))
+}
+
+/// フォーマッタの出力（画面とスクロールバックの全体。VT なら extras をすべて含める）。
+func formatted(_ terminal: VTTerminal, vt: Bool) throws -> String {
+    let bytes = try SnapshotReplayMeasurementTests.format(
+        terminal.handle,
+        emit: vt ? GHOSTTY_FORMATTER_FORMAT_VT : GHOSTTY_FORMATTER_FORMAT_PLAIN,
+        extras: vt ? 0xFFF : nil // GHOSTTY_FORMATTER_EXTRAS_ALL
+    )
+    return String(decoding: bytes, as: UTF8.self)
+}

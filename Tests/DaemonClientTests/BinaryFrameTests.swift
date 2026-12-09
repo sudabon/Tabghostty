@@ -34,7 +34,7 @@ import TerminalCore
             .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
             .appendingPathComponent("daemon/internal/server/testdata/binary_frames.json")
         let vectors = try JSONDecoder().decode([Vector].self, from: Data(contentsOf: url))
-        #expect(Set(vectors.map(\.kind)) == [0x01, 0x02, 0x03])
+        #expect(Set(vectors.map(\.kind)) == [0x01, 0x02, 0x03, 0x04, 0x05])
         for vector in vectors {
             let payload = try #require(Self.bytes(hex: vector.payload_hex), "\(vector.name)")
             let frame = try #require(Self.bytes(hex: vector.frame_hex), "\(vector.name)")
@@ -42,6 +42,8 @@ import TerminalCore
             case 0x01: .output(sid: vector.sid, data: payload)
             case 0x02: .replay(sid: vector.sid, data: payload, done: false)
             case 0x03: .replay(sid: vector.sid, data: payload, done: true)
+            case 0x04: .snapshot(sid: vector.sid, data: payload, done: false)
+            case 0x05: .snapshot(sid: vector.sid, data: payload, done: true)
             default: nil
             }
             #expect(decode(Data(frame)) == expected, "\(vector.name)")
@@ -85,8 +87,8 @@ import TerminalCore
         #expect(decode(Data([0x01, 0x05, 0x73, 0x31])) == nil)
         // sid が ASCII でない。
         #expect(decode(Data([0x01, 0x02, 0xC3, 0xA9, 0x41])) == nil)
-        // 未知の種類で、JSON でもない。
-        #expect(decode(Data([0x04, 0x01, 0x73])) == nil)
+        // 未知の種類で、JSON でもない（0x04 / 0x05 は Snapshot。snapshot-attach）。
+        #expect(decode(Data([0x06, 0x01, 0x73])) == nil)
         #expect(decode(Data([0x00, 0x01, 0x73])) == nil)
         #expect(decode(Data([0x7B, 0x01])) == nil)
     }

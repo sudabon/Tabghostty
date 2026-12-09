@@ -15,6 +15,7 @@ import (
 	"github.com/sudabon/webtabinal/internal/notifyarbiter"
 	"github.com/sudabon/webtabinal/internal/osc"
 	"github.com/sudabon/webtabinal/internal/session"
+	"github.com/sudabon/webtabinal/internal/vtscreen"
 )
 
 // Notification kinds carried by the notify frame.
@@ -38,6 +39,9 @@ type clientMsg struct {
 	Rows int    `json:"rows,omitempty"`
 	// Tabghostty: attach asks for binary replay/output frames (ws_binary.go).
 	Binary bool `json:"binary,omitempty"`
+	// Tabghostty: attach asks for a terminal snapshot in place of the replay;
+	// the value is the client's libghostty-vt version (snapshot-attach design D3).
+	Snapshot string `json:"snapshot,omitempty"`
 }
 
 type Hub struct {
@@ -151,25 +155,36 @@ func (h *Hub) HandleWS(w http.ResponseWriter, r *http.Request) {
 func (h *Hub) handleClient(c *wsClient, msg clientMsg) {
 	switch msg.T {
 	case "attach":
-		c.mu.Lock()
-		c.attach[msg.SID] = true
-		c.replaying[msg.SID] = true
-		c.setBinaryLocked(msg.SID, msg.Binary) // Tabghostty
-		c.pending[msg.SID] = nil
-		c.pendingBytes[msg.SID] = 0
-		c.mu.Unlock()
 		s, ok := h.manager.Get(msg.SID)
 		if !ok {
 			c.mu.Lock()
+			c.attach[msg.SID] = true
+			c.setBinaryLocked(msg.SID, msg.Binary) // Tabghostty
 			delete(c.replaying, msg.SID)
 			delete(c.pending, msg.SID)
 			delete(c.pendingBytes, msg.SID)
 			c.mu.Unlock()
 			return
 		}
-		buf := s.Ring.Bytes()
+		// Tabghostty: snapshot-attach design D2–D3. The initial content and the
+		// start of buffering live output for this client are one step under the
+		// session's feedMu (mark), so no output chunk is lost or sent twice.
+		wantSnapshot := msg.Binary && binarySID(msg.SID) && msg.Snapshot != "" &&
+			vtscreen.TerminalSnapshotSupported() && msg.Snapshot == vtscreen.LibraryVersion()
+		start := s.BeginAttach(wantSnapshot, func() {
+			c.mu.Lock()
+			c.attach[msg.SID] = true
+			c.replaying[msg.SID] = true
+			c.setBinaryLocked(msg.SID, msg.Binary)
+			c.pending[msg.SID] = nil
+			c.pendingBytes[msg.SID] = 0
+			c.mu.Unlock()
+		})
+		buf := start.Replay
 		const chunk = 24 * 1024
-		if c.usesBinary(msg.SID) { // Tabghostty: binary frames, larger chunks (ws_binary.go)
+		if start.Snapshot != nil && c.usesBinary(msg.SID) { // Tabghostty: terminal snapshot (ws_binary.go)
+			h.sendSnapshotBinary(c, msg.SID, start.Snapshot)
+		} else if c.usesBinary(msg.SID) { // Tabghostty: binary frames, larger chunks (ws_binary.go)
 			h.sendReplayBinary(c, msg.SID, buf, binaryReplayChunk)
 		} else if len(buf) == 0 {
 			h.send(c, map[string]any{"t": "replay", "sid": msg.SID, "data": "", "done": true})

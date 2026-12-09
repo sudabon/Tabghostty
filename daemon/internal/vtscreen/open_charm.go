@@ -10,6 +10,13 @@ func LibraryVersion() string {
 	return ""
 }
 
+// TerminalSnapshotSupported reports whether this build's screen model can encode libghostty-vt
+// terminal snapshots (TerminalEncoder). The default build cannot.
+// Tabghostty: snapshot-attach design D1.
+func TerminalSnapshotSupported() bool {
+	return false
+}
+
 // Open constructs a screen with logging and geometry options.
 // The default (pure Go) build uses charmbracelet/x/vt; build with -tags ghostty for libghostty-vt.
 func Open(opts Options) (Screen, error) {

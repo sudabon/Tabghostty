@@ -1,6 +1,6 @@
 # ADR 0001: Terminal Snapshot を使った replay
 
-- ステータス: 提案（2026-11-09）
+- ステータス: 置き換え（2026-12-09、[ADR 0002](0002-snapshot-attach.md)）
 - 関連: `openspec/changes/phase6-daemon-ghostty-screen`（design D6）、SPEC.md §7 Phase 6
 - 計測: `Tests/TerminalCoreTests/SnapshotReplayMeasurementTests.swift`
 
