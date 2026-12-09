@@ -59,17 +59,23 @@ final class AppearancePaneController: SettingsPaneController {
     }
 }
 
-/// 「一般」（spec: settings-window「General category」）。起動シェルとセッションの復元。
+/// 「一般」（spec: settings-window「General category」「Shell tab restore option in the General category」）。
+/// 起動シェルとセッションの復元。
 @MainActor
 final class GeneralPaneController: SettingsPaneController, NSTextFieldDelegate {
     let shellField = NSTextField()
     private(set) var restoreCheckbox: NSButton!
+    /// 「シェルのタブも復元する」（`restore.shell_tabs`。restore-all-tabs）。
+    private(set) var restoreShellTabsCheckbox: NSButton!
+    /// 古いデーモンにつないでいる間だけ出すヒント。
+    private(set) var restoreShellTabsHint: NSTextField!
     let shellError: NSTextField
     let restoreError: NSTextField
     private var shellInFlight = false
     /// 保存している間に確定した起動シェル（保存が終わってから保存する）。
     private var pendingShellText: String?
     private var restoreInFlight = false
+    private var restoreShellTabsInFlight = false
 
     init(config: ConfigStore, editor: ConfigEditor) {
         shellError = NSTextField(wrappingLabelWithString: "")
@@ -100,18 +106,31 @@ final class GeneralPaneController: SettingsPaneController, NSTextFieldDelegate {
         checkbox.setAccessibilityLabel("エージェントセッションを復元")
         restoreCheckbox = checkbox
         addFullWidth(row)
+        let (shellTabsCheckbox, shellTabsRow) = makeCheckbox(
+            "シェルのタブも復元する", hint: nil, action: #selector(toggleRestoreShellTabs(_:))
+        )
+        restoreShellTabsCheckbox = shellTabsCheckbox
+        addFullWidth(shellTabsRow)
+        restoreShellTabsHint = makeHint("デーモンを更新すると使えます")
+        addFullWidth(restoreShellTabsHint)
         addFullWidth(restoreError)
         addFullWidth(makeHint(
-            "デーモンの停止時に開いていたエージェントのタブを、次回の起動でカレントディレクトリとメモごと開き直します。"
+            "デーモンの停止時に開いていたタブを、次回の起動でカレントディレクトリ・メモ・通知のミュートごと開き直します。"
+                + "エージェントのタブでは resume コマンドを実行し、ほかのタブはコマンドを実行せずにシェルだけを開きます。"
                 + "エージェントごとの resume コマンドの変更は config.json の restore.commands で行います"
         ))
-        observe([.shell, .restoreEnabled])
+        observe([.shell, .restoreEnabled, .restoreShellTabs])
     }
 
     override func refresh(from settings: ClientSettings) {
         // 入力中の欄は書き換えない（確定したときに、編集されていなければ新しい値を出す）。
         show(settings.general.shell, in: shellField)
         restoreCheckbox.state = settings.general.restoreEnabled ? .on : .off
+        // nil は restore.shell_tabs を知らない古いデーモン。送っても保存されないので選べなくする。
+        let shellTabs = settings.general.restoreShellTabs
+        restoreShellTabsCheckbox.state = shellTabs == true ? .on : .off
+        restoreShellTabsCheckbox.isEnabled = settings.general.restoreEnabled && shellTabs != nil
+        restoreShellTabsHint.isHidden = shellTabs != nil
     }
 
     // MARK: - 起動シェル（フォーカスを失ったときか Enter で確定する。変換中の Enter は確定しない）
@@ -172,6 +191,27 @@ final class GeneralPaneController: SettingsPaneController, NSTextFieldDelegate {
         setError(restoreError, nil)
         do {
             try await editor.apply(ConfigPatch(restore: .init(enabled: enabled)))
+        } catch {
+            setError(restoreError, ConfigEditor.message(for: error))
+        }
+    }
+
+    @objc private func toggleRestoreShellTabs(_ sender: NSButton) {
+        let enabled = sender.state == .on
+        Task { await setRestoreShellTabs(enabled) }
+    }
+
+    /// 「シェルのタブも復元する」を保存する。保存中と、古いデーモンにつないでいる間は、表示を戻すだけで何も送らない。
+    func setRestoreShellTabs(_ enabled: Bool) async {
+        guard !restoreShellTabsInFlight, config.settings.general.restoreShellTabs != nil else {
+            refresh(from: config.settings)
+            return
+        }
+        restoreShellTabsInFlight = true
+        defer { restoreShellTabsInFlight = false }
+        setError(restoreError, nil)
+        do {
+            try await editor.apply(ConfigPatch(restore: .init(shellTabs: enabled)))
         } catch {
             setError(restoreError, ConfigEditor.message(for: error))
         }

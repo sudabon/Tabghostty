@@ -1,7 +1,7 @@
-// Package restore persists the coding-agent sessions a user had open and
-// works out what to bring back on the next daemon start. It deliberately does
-// not import internal/session: the policy here is pure data in, plan out, and
-// the caller owns creating sessions.
+// Package restore persists the tabs a user had open — coding-agent tabs and
+// plain shell tabs — and works out what to bring back on the next daemon
+// start. It deliberately does not import internal/session: the policy here is
+// pure data in, plan out, and the caller owns creating sessions.
 package restore
 
 import (
@@ -22,14 +22,21 @@ const Version = 2
 // a kind is read as this kind.
 const KindAgent = "agent"
 
-// Entry describes one recorded tab.
+// KindShell marks an entry recorded from any other tab: one with no detected
+// agent, or one whose agent has no resume command. It is reopened as a plain
+// shell with nothing typed into it, so it carries no agent and no command.
+// Adding it did not change Version: earlier readers of version 2 skip a kind
+// they do not know. Tabghostty: restore-all-tabs.
+const KindShell = "shell"
+
+// Entry describes one recorded tab, an agent tab or a shell tab.
 type Entry struct {
 	Order  int       `json:"order"`
 	Cwd    string    `json:"cwd"`
 	Memo   string    `json:"memo"`
 	Agent  string    `json:"agent"`
 	SeenAt time.Time `json:"seen_at"`
-	// Kind is the kind of tab the entry describes, such as KindAgent.
+	// Kind is the kind of tab the entry describes: KindAgent or KindShell.
 	Kind string `json:"kind,omitempty"`
 	// Argv is a resume command recorded as an argument list. Nothing types it
 	// into a tab until a trust check for recorded commands exists.

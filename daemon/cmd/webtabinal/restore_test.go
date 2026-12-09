@@ -26,23 +26,25 @@ type fakeManager struct {
 }
 
 type created struct {
-	cwd  string
-	memo string
+	cwd   string
+	memo  string
+	muted bool
 }
 
 func (f *fakeManager) List() []session.Info { return f.live }
 
-func (f *fakeManager) CreateRestored(cwd, memo string) (*session.Session, error) {
+func (f *fakeManager) CreateRestored(cwd, memo string, muted bool) (*session.Session, error) {
 	if err := f.failAt[cwd]; err != nil {
 		return nil, err
 	}
-	f.created = append(f.created, created{cwd: cwd, memo: memo})
+	f.created = append(f.created, created{cwd: cwd, memo: memo, muted: muted})
 	// Mirror the real manager: a created session joins the live listing.
 	f.live = append(f.live, session.Info{
-		Order: len(f.live),
-		Cwd:   cwd,
-		Memo:  memo,
-		State: session.StateStarting,
+		Order:              len(f.live),
+		Cwd:                cwd,
+		Memo:               memo,
+		NotificationsMuted: muted,
+		State:              session.StateStarting,
 	})
 	return nil, nil
 }
@@ -61,7 +63,36 @@ func (f *fakeManager) setAgent(cwd, agent string) {
 }
 
 func restoreConfig() config.RestoreConfig {
-	return config.RestoreConfig{Enabled: true, Commands: map[string]string{}, MaxSessions: 8, MaxAgeHours: 72}
+	return config.RestoreConfig{
+		Enabled: true, Commands: map[string]string{}, MaxSessions: 8, MaxAgeHours: 72,
+		ShellTabs: true, MaxShellTabs: 32,
+	}
+}
+
+// makeDirs creates each directory under dir and returns their paths.
+func makeDirs(t *testing.T, dir string, names ...string) []string {
+	t.Helper()
+	out := make([]string, 0, len(names))
+	for _, name := range names {
+		p := filepath.Join(dir, name)
+		if err := os.MkdirAll(p, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		out = append(out, p)
+	}
+	return out
+}
+
+func sameCreated(got, want []created) bool {
+	if len(got) != len(want) {
+		return false
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			return false
+		}
+	}
+	return true
 }
 
 func writeSnapshot(t *testing.T, dir string, entries ...restore.Entry) string {
@@ -357,22 +388,19 @@ func TestRunRestoreKeepsGoingWhenOneSessionFailsToStart(t *testing.T) {
 // the same tab count, not double it.
 func TestRestoreThenRestartDoesNotMultiplyTabs(t *testing.T) {
 	dir := t.TempDir()
-	projA, projB := filepath.Join(dir, "a"), filepath.Join(dir, "b")
-	for _, p := range []string{projA, projB} {
-		if err := os.MkdirAll(p, 0o755); err != nil {
-			t.Fatal(err)
-		}
-	}
+	dirs := makeDirs(t, dir, "a", "b", "s")
+	projA, projB, shell := dirs[0], dirs[1], dirs[2]
 	path := writeSnapshot(t, dir,
 		restore.Entry{Order: 0, Cwd: projA, Agent: "claude", SeenAt: time.Now()},
 		restore.Entry{Order: 1, Cwd: projB, Agent: "codex", SeenAt: time.Now()},
+		restore.Entry{Order: 2, Cwd: shell, Kind: restore.KindShell, SeenAt: time.Now()},
 	)
 	cfg := restoreConfig()
 	logger, _ := testLogger()
 
 	first := &fakeManager{}
-	if got := runRestore(first, cfg, path, logger); got != 2 {
-		t.Fatalf("first start restored %d, want 2", got)
+	if got := runRestore(first, cfg, path, logger); got != 3 {
+		t.Fatalf("first start restored %d, want 3", got)
 	}
 	// Both resumed agents get detected, and the recorder persists the live set.
 	first.setAgent(projA, "claude")
@@ -380,13 +408,18 @@ func TestRestoreThenRestartDoesNotMultiplyTabs(t *testing.T) {
 	recordOnce(t, path, first, cfg)
 
 	second := &fakeManager{}
-	if got := runRestore(second, cfg, path, logger); got != 2 {
-		t.Fatalf("second start restored %d, want exactly 2", got)
+	if got := runRestore(second, cfg, path, logger); got != 3 {
+		t.Fatalf("second start restored %d, want exactly 3", got)
+	}
+	want := []created{{cwd: projA}, {cwd: projB}, {cwd: shell}}
+	if !sameCreated(second.created, want) {
+		t.Fatalf("second start created %+v, want %+v", second.created, want)
 	}
 }
 
-// An entry whose resume command left no agent running must drop out.
-func TestFailedResumeDropsOutOfTheNextStart(t *testing.T) {
+// A tab whose resume command left no agent running is still a tab: the next
+// start reopens it as a plain shell and types nothing into it.
+func TestFailedResumeComesBackAsAShell(t *testing.T) {
 	dir := t.TempDir()
 	projA, projB := filepath.Join(dir, "a"), filepath.Join(dir, "b")
 	for _, p := range []string{projA, projB} {
@@ -408,11 +441,15 @@ func TestFailedResumeDropsOutOfTheNextStart(t *testing.T) {
 	recordOnce(t, path, first, cfg)
 
 	second := &fakeManager{}
-	if got := runRestore(second, cfg, path, logger); got != 1 {
-		t.Fatalf("second start restored %d, want only the surviving agent", got)
+	if got := runRestore(second, cfg, path, logger); got != 2 {
+		t.Fatalf("second start restored %d, want both tabs", got)
 	}
-	if len(second.created) != 1 || second.created[0].cwd != projA {
-		t.Fatalf("created = %+v, want only %s", second.created, projA)
+	want := []created{{cwd: projA}, {cwd: projB}}
+	if !sameCreated(second.created, want) {
+		t.Fatalf("created = %+v, want %+v", second.created, want)
+	}
+	if len(second.sent) != 1 || second.sent[0] != "claude --continue\n" {
+		t.Fatalf("sent = %q, want only the surviving claude tab resumed", second.sent)
 	}
 }
 
@@ -432,15 +469,17 @@ func recordOnce(t *testing.T, path string, mgr restoreSessions, cfg config.Resto
 
 func TestObservedFromCarriesTheRecorderFields(t *testing.T) {
 	list := []session.Info{
-		{Order: 0, Cwd: "/a", Memo: "memo", Agent: "claude", State: session.StateIdle},
+		{Order: 0, Cwd: "/a", Memo: "memo", Agent: "claude", State: session.StateIdle, NotificationsMuted: true},
 		{Order: 1, Cwd: "/b", Agent: "", State: session.StateRunning},
+		{Order: 2, Cwd: "/c", State: session.StateExited},
 	}
 
 	got := observedFrom(list)
 
 	want := []restore.Observed{
-		{Order: 0, Cwd: "/a", Memo: "memo", Agent: "claude"},
+		{Order: 0, Cwd: "/a", Memo: "memo", Agent: "claude", NotificationsMuted: true},
 		{Order: 1, Cwd: "/b"},
+		{Order: 2, Cwd: "/c", Exited: true},
 	}
 	if len(got) != len(want) {
 		t.Fatalf("observed = %+v, want %d", got, len(want))
@@ -449,5 +488,168 @@ func TestObservedFromCarriesTheRecorderFields(t *testing.T) {
 		if got[i] != want[i] {
 			t.Fatalf("observed %d = %+v, want %+v", i, got[i], want[i])
 		}
+	}
+}
+
+// Tabghostty: restore-all-tabs — shell tabs come back alongside agent tabs.
+
+// Shell and agent tabs come back in one recorded order; only the agent tab gets
+// anything typed into it.
+func TestRunRestoreReopensShellTabsBetweenAgentTabs(t *testing.T) {
+	dir := t.TempDir()
+	dirs := makeDirs(t, dir, "a", "b", "c")
+	path := writeSnapshot(t, dir,
+		restore.Entry{Order: 2, Cwd: dirs[2], Kind: restore.KindShell, SeenAt: time.Now()},
+		restore.Entry{Order: 0, Cwd: dirs[0], Memo: "ビルド", Kind: restore.KindShell, SeenAt: time.Now()},
+		restore.Entry{Order: 1, Cwd: dirs[1], Agent: "claude", Kind: restore.KindAgent, SeenAt: time.Now()},
+	)
+	mgr := &fakeManager{}
+	logger, logs := testLogger()
+
+	if got := runRestore(mgr, restoreConfig(), path, logger); got != 3 {
+		t.Fatalf("restored = %d, want 3; log:\n%s", got, logs.String())
+	}
+	want := []created{{cwd: dirs[0], memo: "ビルド"}, {cwd: dirs[1]}, {cwd: dirs[2]}}
+	if !sameCreated(mgr.created, want) {
+		t.Fatalf("created = %+v, want %+v", mgr.created, want)
+	}
+	if len(mgr.sent) != 1 || mgr.sent[0] != "claude --continue\n" {
+		t.Fatalf("sent = %q, want only the claude tab's resume command", mgr.sent)
+	}
+	out := logs.String()
+	if strings.Count(out, "shell tab at") != 2 {
+		t.Fatalf("log = %q, want a line for each reopened shell tab", out)
+	}
+	if !strings.Contains(out, "(1 agent, 2 shell)") {
+		t.Fatalf("log = %q, want the summary split by kind", out)
+	}
+}
+
+func TestRunRestoreRecreatesTheRecordedMute(t *testing.T) {
+	dir := t.TempDir()
+	dirs := makeDirs(t, dir, "a", "b", "c")
+	path := writeSnapshot(t, dir,
+		restore.Entry{Order: 0, Cwd: dirs[0], Kind: restore.KindShell, NotificationsMuted: true, SeenAt: time.Now()},
+		restore.Entry{Order: 1, Cwd: dirs[1], Agent: "claude", Kind: restore.KindAgent, NotificationsMuted: true, SeenAt: time.Now()},
+		restore.Entry{Order: 2, Cwd: dirs[2], Kind: restore.KindShell, SeenAt: time.Now()},
+	)
+	mgr := &fakeManager{}
+	logger, _ := testLogger()
+
+	runRestore(mgr, restoreConfig(), path, logger)
+
+	want := []created{{cwd: dirs[0], muted: true}, {cwd: dirs[1], muted: true}, {cwd: dirs[2]}}
+	if !sameCreated(mgr.created, want) {
+		t.Fatalf("created = %+v, want %+v", mgr.created, want)
+	}
+}
+
+func TestRunRestoreSkipsShellTabsWhenTurnedOff(t *testing.T) {
+	dir := t.TempDir()
+	dirs := makeDirs(t, dir, "a", "b")
+	path := writeSnapshot(t, dir,
+		restore.Entry{Order: 0, Cwd: dirs[0], Kind: restore.KindShell, SeenAt: time.Now()},
+		restore.Entry{Order: 1, Cwd: dirs[1], Agent: "claude", Kind: restore.KindAgent, SeenAt: time.Now()},
+	)
+	cfg := restoreConfig()
+	cfg.ShellTabs = false
+	mgr := &fakeManager{}
+	logger, logs := testLogger()
+
+	if got := runRestore(mgr, cfg, path, logger); got != 1 {
+		t.Fatalf("restored = %d, want only the claude tab", got)
+	}
+	if !sameCreated(mgr.created, []created{{cwd: dirs[1]}}) {
+		t.Fatalf("created = %+v, want only %s", mgr.created, dirs[1])
+	}
+	out := logs.String()
+	wantLine := "restore: skipped " + dirs[0] + " (shell): "
+	if !strings.Contains(out, wantLine) || !strings.Contains(out, "restore.shell_tabs") {
+		t.Fatalf("log = %q, want %q naming restore.shell_tabs", out, wantLine)
+	}
+}
+
+// A version 1 file from an earlier daemon has agent tabs only. They come back
+// in order and unmuted, even if a mute key was added to the file by hand.
+func TestRunRestoreFromAVersion1SnapshotWithOnlyAgents(t *testing.T) {
+	dir := t.TempDir()
+	dirs := makeDirs(t, dir, "a", "b")
+	quote := func(s string) string {
+		b, err := json.Marshal(s)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(b)
+	}
+	seen := quote(time.Now().UTC().Format(time.RFC3339Nano))
+	body := fmt.Sprintf(`{
+  "version": 1,
+  "updated_at": %[3]s,
+  "sessions": [
+    {"order": 1, "cwd": %[2]s, "memo": "", "agent": "codex", "seen_at": %[3]s, "notifications_muted": true},
+    {"order": 0, "cwd": %[1]s, "memo": "", "agent": "claude", "seen_at": %[3]s}
+  ]
+}
+`, quote(dirs[0]), quote(dirs[1]), seen)
+	path := filepath.Join(dir, "restore.json")
+	if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	mgr := &fakeManager{}
+	logger, logs := testLogger()
+
+	if got := runRestore(mgr, restoreConfig(), path, logger); got != 2 {
+		t.Fatalf("restored = %d, want 2; log:\n%s", got, logs.String())
+	}
+	want := []created{{cwd: dirs[0]}, {cwd: dirs[1]}}
+	if !sameCreated(mgr.created, want) {
+		t.Fatalf("created = %+v, want %+v unmuted", mgr.created, want)
+	}
+	wantSent := []string{"claude --continue\n", "codex resume --last\n"}
+	if strings.Join(mgr.sent, "|") != strings.Join(wantSent, "|") {
+		t.Fatalf("sent = %q, want %q", mgr.sent, wantSent)
+	}
+}
+
+// The first start after updating from a daemon that recorded agent tabs only
+// in version 2 brings those tabs back unmuted and creates nothing else. The
+// file is written by hand in the shape that daemon writes: kind "agent" on
+// every entry and no notifications_muted key.
+func TestRunRestoreFromAnAgentOnlyVersion2Snapshot(t *testing.T) {
+	dir := t.TempDir()
+	dirs := makeDirs(t, dir, "a", "b")
+	quote := func(s string) string {
+		b, err := json.Marshal(s)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(b)
+	}
+	seen := quote(time.Now().UTC().Format(time.RFC3339Nano))
+	body := fmt.Sprintf(`{
+  "version": 2,
+  "updated_at": %[3]s,
+  "sessions": [
+    {"order": 0, "cwd": %[1]s, "memo": "", "agent": "claude", "seen_at": %[3]s, "kind": "agent"},
+    {"order": 1, "cwd": %[2]s, "memo": "", "agent": "codex", "seen_at": %[3]s, "kind": "agent"}
+  ]
+}
+`, quote(dirs[0]), quote(dirs[1]), seen)
+	path := filepath.Join(dir, "restore.json")
+	if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	mgr := &fakeManager{}
+	logger, logs := testLogger()
+
+	if got := runRestore(mgr, restoreConfig(), path, logger); got != 2 {
+		t.Fatalf("restored = %d, want 2; log:\n%s", got, logs.String())
+	}
+	want := []created{{cwd: dirs[0]}, {cwd: dirs[1]}}
+	if !sameCreated(mgr.created, want) {
+		t.Fatalf("created = %+v, want %+v unmuted", mgr.created, want)
+	}
+	if strings.Contains(logs.String(), "shell tab at") {
+		t.Fatalf("log = %q, want no shell tab reopened", logs.String())
 	}
 }

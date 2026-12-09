@@ -123,6 +123,62 @@ private func click(_ button: NSButton) {
         #expect(pane.restoreError.stringValue == "保存に失敗しました")
     }
 
+    // restore-all-tabs: 「シェルのタブも復元する」は保存した値を出し、切り替えると restore.shell_tabs だけを送り、失敗したら戻す。
+    @Test func shellTabsToggleReflectsPersistsAndRollsBack() async throws {
+        let harness = SettingsHarness(ClientSettings(general: GeneralSettings(restoreEnabled: true, restoreShellTabs: true)))
+        let pane = harness.window.generalPane
+        #expect(pane.restoreShellTabsCheckbox.state == .on)
+        #expect(pane.restoreShellTabsCheckbox.isEnabled)
+        #expect(pane.restoreShellTabsHint.isHidden)
+
+        await pane.setRestoreShellTabs(false)
+        #expect(harness.api.patches == [ConfigPatch(restore: .init(shellTabs: false))])
+        #expect(pane.restoreShellTabsCheckbox.state == .off)
+        #expect(harness.config.settings.general.restoreShellTabs == false)
+
+        harness.api.failure = "保存に失敗しました"
+        await pane.setRestoreShellTabs(true)
+        #expect(pane.restoreShellTabsCheckbox.state == .off)
+        #expect(harness.config.settings.general.restoreShellTabs == false)
+        #expect(pane.restoreError.stringValue == "保存に失敗しました")
+        #expect(!pane.restoreError.isHidden)
+    }
+
+    // Scenario: Restore turned off — restore.enabled がオフの間は、保存した値のまま選べない。オンにすると選べる。
+    @Test func shellTabsToggleIsDisabledWhileRestoreIsOff() async throws {
+        let harness = SettingsHarness(ClientSettings(general: GeneralSettings(restoreEnabled: false, restoreShellTabs: true)))
+        let pane = harness.window.generalPane
+        #expect(pane.restoreShellTabsCheckbox.state == .on)
+        #expect(!pane.restoreShellTabsCheckbox.isEnabled)
+
+        await pane.setRestoreEnabled(true)
+        #expect(pane.restoreShellTabsCheckbox.isEnabled)
+        #expect(pane.restoreShellTabsCheckbox.state == .on)
+    }
+
+    // Scenario: Older daemon — restore.shell_tabs を返さないデーモンでは選べず、ヒントを出し、何も送らない。
+    @Test func shellTabsToggleIsDisabledAndSendsNothingWithAnOlderDaemon() async throws {
+        let harness = SettingsHarness(ClientSettings(general: GeneralSettings(restoreEnabled: true, restoreShellTabs: nil)))
+        let pane = harness.window.generalPane
+        #expect(!pane.restoreShellTabsCheckbox.isEnabled)
+        #expect(pane.restoreShellTabsCheckbox.state == .off)
+        #expect(!pane.restoreShellTabsHint.isHidden)
+        #expect(pane.restoreShellTabsHint.stringValue.contains("デーモンを更新"))
+
+        click(pane.restoreShellTabsCheckbox)
+        await pane.setRestoreShellTabs(true)
+        await Task.yield()
+        #expect(harness.api.patches.isEmpty)
+        #expect(pane.restoreShellTabsCheckbox.state == .off)
+
+        // 新しいデーモンにつなぎ直して読み直すと、選べるようになる。
+        harness.api.server.general.restoreShellTabs = true
+        await harness.config.reload()
+        #expect(pane.restoreShellTabsCheckbox.isEnabled)
+        #expect(pane.restoreShellTabsCheckbox.state == .on)
+        #expect(pane.restoreShellTabsHint.isHidden)
+    }
+
     // ブラウザ版で変えた設定は、読み直したら画面にも出る。
     @Test func reloadedValuesAreShown() async throws {
         let harness = SettingsHarness()

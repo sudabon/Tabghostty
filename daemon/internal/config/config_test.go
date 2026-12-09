@@ -705,7 +705,10 @@ func TestPatchEnablesNotifyOnIdle(t *testing.T) {
 func TestRestoreDefaults(t *testing.T) {
 	got := newTestStore(t).Public().Restore
 
-	want := RestoreConfig{Enabled: true, Commands: map[string]string{}, MaxSessions: 8, MaxAgeHours: 72}
+	want := RestoreConfig{
+		Enabled: true, Commands: map[string]string{}, MaxSessions: 8, MaxAgeHours: 72,
+		ShellTabs: true, MaxShellTabs: 32,
+	}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("restore = %+v, want %+v", got, want)
 	}
@@ -793,6 +796,94 @@ func TestPatchRestoreEnabled(t *testing.T) {
 	// The other restore fields must survive a partial patch.
 	if got.Restore.MaxSessions != 8 || got.Restore.MaxAgeHours != 72 {
 		t.Fatalf("unspecified restore fields changed: %+v", got.Restore)
+	}
+}
+
+// A config written before shell tab restore existed has neither key, and must
+// land on the defaults: shell tabs restored, up to 32 of them.
+func TestOlderConfigGainsShellTabRestoreDefaults(t *testing.T) {
+	store := storeWithConfig(t, `{"restore":{"enabled":true,"max_sessions":4}}`)
+
+	got := store.Public().Restore
+	if !got.ShellTabs {
+		t.Fatal("restore.shell_tabs = false, want a missing key to mean true")
+	}
+	if got.MaxShellTabs != 32 {
+		t.Fatalf("max_shell_tabs = %d, want a missing key filled with 32", got.MaxShellTabs)
+	}
+	if got.MaxSessions != 4 {
+		t.Fatalf("max_sessions = %d, want the explicit 4 kept", got.MaxSessions)
+	}
+}
+
+func TestOlderConfigPreservesExplicitShellTabsFalse(t *testing.T) {
+	store := storeWithConfig(t, `{"restore":{"shell_tabs":false,"max_shell_tabs":0}}`)
+
+	got := store.Public().Restore
+	if got.ShellTabs {
+		t.Fatal("explicit restore.shell_tabs=false was not preserved")
+	}
+	if got.MaxShellTabs != 32 {
+		t.Fatalf("max_shell_tabs = %d, want 0 filled with the default 32", got.MaxShellTabs)
+	}
+}
+
+func TestPatchRestoreMaxShellTabsRange(t *testing.T) {
+	store := newTestStore(t)
+	before := store.Public().Restore
+
+	for _, bad := range []int{0, 65} {
+		if _, err := store.Patch(map[string]any{"restore": map[string]any{"max_shell_tabs": bad}}); err == nil {
+			t.Fatalf("Patch accepted restore.max_shell_tabs=%d", bad)
+		}
+		if got := store.Public().Restore; !reflect.DeepEqual(got, before) {
+			t.Fatalf("stored restore changed to %+v after a rejected %d, want %+v", got, bad, before)
+		}
+	}
+	for _, ok := range []int{1, 64} {
+		got, err := store.Patch(map[string]any{"restore": map[string]any{"max_shell_tabs": ok}})
+		if err != nil {
+			t.Fatalf("Patch rejected restore.max_shell_tabs=%d: %v", ok, err)
+		}
+		if got.Restore.MaxShellTabs != ok {
+			t.Fatalf("max_shell_tabs = %d, want %d", got.Restore.MaxShellTabs, ok)
+		}
+	}
+}
+
+// The app sends restore.shell_tabs on its own; every other restore key must
+// survive that partial patch.
+func TestPatchShellTabsKeepsTheOtherRestoreFields(t *testing.T) {
+	store := storeWithConfig(t, `{"restore":{"enabled":true,"commands":{"claude":"claude --resume"},
+		"max_sessions":4,"max_age_hours":0,"max_shell_tabs":10}}`)
+
+	got, err := store.Patch(map[string]any{"restore": map[string]any{"shell_tabs": false}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := RestoreConfig{
+		Enabled: true, Commands: map[string]string{"claude": "claude --resume"},
+		MaxSessions: 4, MaxAgeHours: 0, ShellTabs: false, MaxShellTabs: 10,
+	}
+	if !reflect.DeepEqual(got.Restore, want) {
+		t.Fatalf("restore = %+v, want %+v", got.Restore, want)
+	}
+}
+
+// An older app knows only restore.enabled and patches it on its own; the shell
+// tab keys it has never heard of must survive.
+func TestPatchRestoreEnabledKeepsTheShellTabKeys(t *testing.T) {
+	store := storeWithConfig(t, `{"restore":{"shell_tabs":false,"max_shell_tabs":5}}`)
+
+	got, err := store.Patch(map[string]any{"restore": map[string]any{"enabled": false}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Restore.Enabled {
+		t.Fatal("restore.enabled = true after patching it off")
+	}
+	if got.Restore.ShellTabs || got.Restore.MaxShellTabs != 5 {
+		t.Fatalf("restore = %+v, want shell_tabs=false and max_shell_tabs=5 kept", got.Restore)
 	}
 }
 

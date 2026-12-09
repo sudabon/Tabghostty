@@ -52,6 +52,40 @@ import Testing
         #expect(store.settings.display.colorScheme == .light)
     }
 
+    // restore-all-tabs: 「シェルのタブも復元する」は restore.shell_tabs だけを送り、失敗したら戻す。
+    @Test func shellTabsPatchSendsOnlyThatKeyAndRollsBackOnFailure() async throws {
+        let failing = OSAllocatedUnfairLock(initialState: false)
+        let server = try MockHTTPServer { request in
+            guard request.method == "PATCH", request.path == "/api/config" else { return .text(404, "Not Found", "") }
+            guard !failing.withLock({ $0 }) else { return .text(400, "Bad Request", "restore: invalid\n") }
+            var response = Self.json(request.body) ?? [:]
+            response["port"] = 8643
+            let data = try! JSONSerialization.data(withJSONObject: response)
+            return .json(200, String(decoding: data, as: UTF8.self))
+        }
+        try await server.start()
+        defer { server.stop() }
+        let client = RESTClient(port: server.port, token: token)
+        let store = ConfigStore(settings: ClientSettings(general: GeneralSettings(restoreShellTabs: true)), api: client)
+        let editor = ConfigEditor(store: store, api: client)
+        var observed: [Bool?] = []
+        store.observe([.restoreShellTabs]) { settings, _ in observed.append(settings.general.restoreShellTabs) }
+
+        try await editor.apply(ConfigPatch(restore: .init(shellTabs: false)))
+        let bodies = server.requests.map { Self.json($0.body) ?? [:] }
+        #expect(bodies.count == 1)
+        #expect(bodies.first as? [String: [String: Bool]] == ["restore": ["shell_tabs": false]])
+        #expect(store.committed.general.restoreShellTabs == false)
+
+        failing.withLock { $0 = true }
+        await #expect(throws: (any Error).self) {
+            try await editor.apply(ConfigPatch(restore: .init(shellTabs: true)))
+        }
+        #expect(store.settings.general.restoreShellTabs == false)
+        #expect(store.committed.general.restoreShellTabs == false)
+        #expect(observed == [false, true, false])
+    }
+
     // 最後の読み直しが失敗していたら、手元の値から作った全体（key_bindings、notification.commands）では上書きしない。
     // ほかの項目は送る。読み直せたら、また送れる。
     @Test func wholeValuePatchesAreRefusedWhileTheSettingsMayBeStale() async throws {

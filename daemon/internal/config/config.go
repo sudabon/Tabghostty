@@ -53,18 +53,27 @@ type StateConfig struct {
 	NotifyOnDone bool `json:"notify_on_done"`
 }
 
-// RestoreConfig controls bringing coding-agent tabs back after the daemon
-// stops. Commands maps an agent ID to the command a restored tab runs; an
-// entry overrides the built-in for that agent and an explicit empty string
-// disables restore for it. An empty map leaves every built-in in place.
+// RestoreConfig controls bringing every tab back after the daemon stops: a
+// coding-agent tab reruns its resume command, and any other tab reopens as a
+// plain shell. Enabled switches both off. Commands maps an agent ID to the
+// command a restored tab runs; an entry overrides the built-in for that agent
+// and an explicit empty string disables restore for it. An empty map leaves
+// every built-in in place.
 type RestoreConfig struct {
 	Enabled  bool              `json:"enabled"`
 	Commands map[string]string `json:"commands"`
-	// MaxSessions caps how many entries one restore pass recreates.
+	// MaxSessions caps how many agent entries one restore pass recreates.
 	MaxSessions int `json:"max_sessions"`
 	// MaxAgeHours skips entries last observed longer ago than this. Zero
 	// disables the age check, so it is never filled in from the default.
 	MaxAgeHours int `json:"max_age_hours"`
+	// ShellTabs turns restoring shell entries on. Shell tabs are recorded
+	// either way, so turning it back on restores the ones recorded meanwhile.
+	// Tabghostty: restore-all-tabs.
+	ShellTabs bool `json:"shell_tabs"`
+	// MaxShellTabs caps how many shell entries one restore pass recreates,
+	// counted apart from MaxSessions. Tabghostty: restore-all-tabs.
+	MaxShellTabs int `json:"max_shell_tabs"`
 }
 
 type KeyBindingsConfig struct {
@@ -132,10 +141,12 @@ func Defaults() Config {
 			NotifyOnDone:    true,
 		},
 		Restore: RestoreConfig{
-			Enabled:     true,
-			Commands:    map[string]string{},
-			MaxSessions: 8,
-			MaxAgeHours: 72,
+			Enabled:      true,
+			Commands:     map[string]string{},
+			MaxSessions:  8,
+			MaxAgeHours:  72,
+			ShellTabs:    true,
+			MaxShellTabs: 32,
 		},
 		ConfirmCloseRunning: true,
 		CopyOnSelect:        false,
@@ -257,13 +268,17 @@ func (s *Store) applyDefaults() {
 	if s.cfg.Restore.MaxSessions == 0 {
 		s.cfg.Restore.MaxSessions = d.Restore.MaxSessions
 	}
+	if s.cfg.Restore.MaxShellTabs == 0 {
+		s.cfg.Restore.MaxShellTabs = d.Restore.MaxShellTabs
+	}
 	if s.cfg.Restore.Commands == nil {
 		s.cfg.Restore.Commands = map[string]string{}
 	}
-	// restore.enabled and restore.max_age_hours need no fill-in. Unmarshalling
-	// over Defaults() leaves a missing key at its default, so an absent key
-	// lands on true / 72 while an explicit false / 0 survives — and 0 is a
-	// meaningful age, not "unset".
+	// restore.enabled, restore.shell_tabs and restore.max_age_hours need no
+	// fill-in. Unmarshalling over Defaults() leaves a missing key at its
+	// default, so an absent key lands on true / true / 72 while an explicit
+	// false / false / 0 survives — and 0 is a meaningful age, not "unset".
+	// Filling shell_tabs here would turn an explicit false back on.
 
 	// A missing key unmarshals to nil, while an explicit [] unmarshals to an
 	// empty non-nil slice. Only the former gets the default list.
@@ -403,6 +418,9 @@ func validateRestore(r RestoreConfig) error {
 	}
 	if r.MaxAgeHours < 0 {
 		return fmt.Errorf("restore.max_age_hours must be non-negative")
+	}
+	if r.MaxShellTabs < 1 || r.MaxShellTabs > 64 {
+		return fmt.Errorf("restore.max_shell_tabs must be between 1 and 64")
 	}
 	for agent, command := range r.Commands {
 		if strings.TrimSpace(agent) == "" {

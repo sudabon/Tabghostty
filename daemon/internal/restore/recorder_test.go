@@ -3,6 +3,8 @@ package restore
 import (
 	"os"
 	"path/filepath"
+	"reflect"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -111,7 +113,7 @@ func (h *recorderHarness) modTime() time.Time {
 	return info.ModTime()
 }
 
-func TestEntriesKeepsOnlyRestorableAgentSessions(t *testing.T) {
+func TestEntriesRecordsEveryTabWithADirectory(t *testing.T) {
 	now := time.Date(2026, 8, 19, 9, 0, 0, 0, time.UTC)
 	observed := []Observed{
 		{Order: 0, Cwd: "/a", Memo: "one", Agent: "claude"},
@@ -123,18 +125,95 @@ func TestEntriesKeepsOnlyRestorableAgentSessions(t *testing.T) {
 
 	got := Entries(observed, nil, now)
 
-	if len(got) != 2 {
-		t.Fatalf("entries = %+v, want 2", got)
+	want := []Entry{
+		{Order: 0, Cwd: "/a", Memo: "one", Agent: "claude", Kind: KindAgent},
+		{Order: 1, Cwd: "/b", Kind: KindShell},
+		{Order: 2, Cwd: "/c", Kind: KindShell},
+		{Order: 3, Cwd: "/d", Agent: "codex", Kind: KindAgent},
 	}
-	if got[0].Cwd != "/a" || got[0].Agent != "claude" || got[0].Memo != "one" || got[0].Order != 0 {
-		t.Fatalf("entry 0 = %+v", got[0])
+	if len(got) != len(want) {
+		t.Fatalf("entries = %+v, want %d", got, len(want))
 	}
-	if got[1].Cwd != "/d" || got[1].Agent != "codex" || got[1].Order != 3 {
-		t.Fatalf("entry 1 = %+v", got[1])
+	for i := range want {
+		if !got[i].SeenAt.Equal(now) {
+			t.Fatalf("entry %d seen_at = %v, want %v", i, got[i].SeenAt, now)
+		}
+		g := got[i]
+		g.SeenAt = time.Time{}
+		if !reflect.DeepEqual(g, want[i]) {
+			t.Fatalf("entry %d = %+v, want %+v", i, g, want[i])
+		}
 	}
-	for i, e := range got {
-		if !e.SeenAt.Equal(now) {
-			t.Fatalf("entry %d seen_at = %v, want %v", i, e.SeenAt, now)
+}
+
+// A plain shell, a tab running a program that is not an agent, an agent with
+// no resume command and an agent whose command was turned off are all reopened
+// as plain shells, so each is recorded as one with no agent named. Agent and
+// shell entries share one list in tab order.
+func TestEntriesRecordsTabsWithoutAResumeCommandAsShells(t *testing.T) {
+	observed := []Observed{
+		{Order: 0, Cwd: "/plain", Memo: "ビルド"},
+		{Order: 1, Cwd: "/agent", Agent: "claude"},
+		{Order: 2, Cwd: "/generic", Agent: "generic"},
+		{Order: 3, Cwd: "/off", Agent: "cursor-agent"},
+	}
+
+	got := Entries(observed, map[string]string{"cursor-agent": ""}, time.Now())
+
+	wantKind := []string{KindShell, KindAgent, KindShell, KindShell}
+	wantAgent := []string{"", "claude", "", ""}
+	if len(got) != len(wantKind) {
+		t.Fatalf("entries = %+v, want %d", got, len(wantKind))
+	}
+	for i := range wantKind {
+		if got[i].Order != i || got[i].Cwd != observed[i].Cwd {
+			t.Fatalf("entry %d = %+v, want order %d at %s", i, got[i], i, observed[i].Cwd)
+		}
+		if got[i].Kind != wantKind[i] || got[i].Agent != wantAgent[i] {
+			t.Fatalf("entry %d kind/agent = %q/%q, want %q/%q", i, got[i].Kind, got[i].Agent, wantKind[i], wantAgent[i])
+		}
+		if got[i].Argv != nil || got[i].ResumeSource != "" {
+			t.Fatalf("entry %d = %+v, want no argv or resume_source", i, got[i])
+		}
+	}
+	if got[0].Memo != "ビルド" {
+		t.Fatalf("shell memo = %q, want it recorded", got[0].Memo)
+	}
+}
+
+// An exited tab is not reopened, whatever it was running, and a shell with no
+// working directory has nowhere to reopen.
+func TestEntriesSkipsExitedTabsAndShellsWithoutADirectory(t *testing.T) {
+	observed := []Observed{
+		{Order: 0, Cwd: "/a", Exited: true},
+		{Order: 1, Cwd: "/b", Agent: "claude", Exited: true},
+		{Order: 2, Cwd: ""},
+		{Order: 3, Cwd: "/live"},
+	}
+
+	got := Entries(observed, nil, time.Now())
+
+	if len(got) != 1 || got[0].Cwd != "/live" || got[0].Kind != KindShell {
+		t.Fatalf("entries = %+v, want only the live shell at /live", got)
+	}
+}
+
+func TestEntriesRecordsNotificationMuteForEitherKind(t *testing.T) {
+	observed := []Observed{
+		{Order: 0, Cwd: "/a", NotificationsMuted: true},
+		{Order: 1, Cwd: "/b", Agent: "claude", NotificationsMuted: true},
+		{Order: 2, Cwd: "/c"},
+	}
+
+	got := Entries(observed, nil, time.Now())
+
+	if len(got) != 3 {
+		t.Fatalf("entries = %+v, want 3", got)
+	}
+	want := []bool{true, true, false}
+	for i := range want {
+		if got[i].NotificationsMuted != want[i] {
+			t.Fatalf("entry %d (%s) muted = %v, want %v", i, got[i].Kind, got[i].NotificationsMuted, want[i])
 		}
 	}
 }
@@ -159,13 +238,13 @@ func TestEntriesMarksRecordedTabsAsAgents(t *testing.T) {
 	}
 }
 
-func TestEntriesRespectsDisablingOverride(t *testing.T) {
+func TestEntriesRecordsADisabledAgentAsAShell(t *testing.T) {
 	observed := []Observed{{Cwd: "/a", Agent: "cursor-agent"}}
 
 	got := Entries(observed, map[string]string{"cursor-agent": ""}, time.Now())
 
-	if len(got) != 0 {
-		t.Fatalf("entries = %+v, want none for a disabled agent", got)
+	if len(got) != 1 || got[0].Kind != KindShell || got[0].Agent != "" {
+		t.Fatalf("entries = %+v, want one shell entry for the disabled agent", got)
 	}
 }
 
@@ -224,7 +303,35 @@ func TestRecorderWritesWhenMemoChanges(t *testing.T) {
 	}
 }
 
-func TestRecorderDropsEntryWhenAgentExits(t *testing.T) {
+// Toggling only a tab's mute changes what would be restored, so it must reach
+// the file; unmuting leaves the key out again.
+func TestRecorderWritesWhenMuteChanges(t *testing.T) {
+	h := newRecorderHarness(t, []Observed{{Order: 0, Cwd: "/a", Agent: "claude"}})
+	h.tick()
+
+	h.setObserved([]Observed{{Order: 0, Cwd: "/a", Agent: "claude", NotificationsMuted: true}})
+	h.tick()
+
+	if snap := h.load(); len(snap.Sessions) != 1 || !snap.Sessions[0].NotificationsMuted {
+		t.Fatalf("snapshot = %+v, want the entry muted", snap.Sessions)
+	}
+
+	h.setObserved([]Observed{{Order: 0, Cwd: "/a", Agent: "claude"}})
+	h.tick()
+
+	if snap := h.load(); len(snap.Sessions) != 1 || snap.Sessions[0].NotificationsMuted {
+		t.Fatalf("snapshot = %+v, want the entry unmuted", snap.Sessions)
+	}
+	raw, err := os.ReadFile(h.path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(raw), "notifications_muted") {
+		t.Fatalf("restore.json = %s, want no notifications_muted key once unmuted", raw)
+	}
+}
+
+func TestRecorderKeepsATabAsAShellWhenItsAgentExits(t *testing.T) {
 	h := newRecorderHarness(t, []Observed{
 		{Order: 0, Cwd: "/a", Agent: "claude"},
 		{Order: 1, Cwd: "/b", Agent: "codex"},
@@ -239,12 +346,37 @@ func TestRecorderDropsEntryWhenAgentExits(t *testing.T) {
 	h.tick()
 
 	snap := h.load()
+	if len(snap.Sessions) != 2 {
+		t.Fatalf("snapshot = %+v, want both tabs", snap.Sessions)
+	}
+	if got := snap.Sessions[0]; got.Cwd != "/a" || got.Kind != KindShell || got.Agent != "" {
+		t.Fatalf("entry 0 = %+v, want /a recorded as a shell", got)
+	}
+	if got := snap.Sessions[1]; got.Cwd != "/b" || got.Kind != KindAgent || got.Agent != "codex" {
+		t.Fatalf("entry 1 = %+v, want the codex entry unchanged", got)
+	}
+}
+
+func TestRecorderDropsATabOnceItExits(t *testing.T) {
+	h := newRecorderHarness(t, []Observed{
+		{Order: 0, Cwd: "/a"},
+		{Order: 1, Cwd: "/b", Agent: "codex"},
+	})
+	h.tick()
+
+	h.setObserved([]Observed{
+		{Order: 0, Cwd: "/a", Exited: true},
+		{Order: 1, Cwd: "/b", Agent: "codex"},
+	})
+	h.tick()
+
+	snap := h.load()
 	if len(snap.Sessions) != 1 || snap.Sessions[0].Cwd != "/b" {
 		t.Fatalf("snapshot = %+v, want only the codex entry", snap.Sessions)
 	}
 }
 
-func TestRecorderClearsSnapshotWhenTheLastAgentExits(t *testing.T) {
+func TestRecorderClearsSnapshotWhenTheLastTabCloses(t *testing.T) {
 	h := newRecorderHarness(t, []Observed{{Order: 0, Cwd: "/a", Agent: "claude"}})
 	h.tick()
 
@@ -275,15 +407,16 @@ func TestRecorderClearsAStaleSnapshotOnFirstTick(t *testing.T) {
 func TestRecorderFollowsLiveOverrides(t *testing.T) {
 	h := newRecorderHarness(t, []Observed{{Order: 0, Cwd: "/a", Agent: "cursor-agent"}})
 	h.tick()
-	if snap := h.load(); len(snap.Sessions) != 1 {
+	if snap := h.load(); len(snap.Sessions) != 1 || snap.Sessions[0].Kind != KindAgent {
 		t.Fatalf("snapshot = %+v, want the cursor-agent entry", snap.Sessions)
 	}
 
 	h.setOverrides(map[string]string{"cursor-agent": ""})
 	h.tick()
 
-	if snap := h.load(); len(snap.Sessions) != 0 {
-		t.Fatalf("snapshot = %+v, want the newly disabled agent dropped", snap.Sessions)
+	snap := h.load()
+	if len(snap.Sessions) != 1 || snap.Sessions[0].Kind != KindShell || snap.Sessions[0].Agent != "" {
+		t.Fatalf("snapshot = %+v, want the newly disabled agent recorded as a shell", snap.Sessions)
 	}
 }
 

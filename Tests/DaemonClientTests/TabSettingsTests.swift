@@ -131,6 +131,32 @@ import Testing
     }
 }
 
+/// `restore.shell_tabs` の読み書き（restore-all-tabs tasks 3.1）。キーが無ければ古いデーモンなので nil。
+@Suite struct RestoreShellTabsSettingTests {
+    @Test func readTheValueOrNilWhenTheDaemonHasNoKey() {
+        #expect(ClientSettings(json: ["restore": ["shell_tabs": false]]).general.restoreShellTabs == false)
+        #expect(ClientSettings(json: ["restore": ["shell_tabs": true]]).general.restoreShellTabs == true)
+        #expect(ClientSettings(json: ["restore": ["enabled": true]]).general.restoreShellTabs == nil)
+        #expect(ClientSettings(json: [:]).general.restoreShellTabs == nil)
+        #expect(ClientSettings(json: ["restore": ["shell_tabs": "no"]]).general.restoreShellTabs == nil)
+        #expect(GeneralSettings().restoreShellTabs == nil)
+    }
+
+    @Test func patchSendsOnlyShellTabsAndApplies() throws {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys]
+        let patch = ConfigPatch(restore: .init(shellTabs: false))
+        #expect(String(decoding: try encoder.encode(patch), as: UTF8.self) == #"{"restore":{"shell_tabs":false}}"#)
+        #expect(patch.keys == [.restoreShellTabs])
+
+        var settings = ClientSettings(general: GeneralSettings(restoreShellTabs: true))
+        patch.apply(to: &settings)
+        #expect(settings.general.restoreShellTabs == false)
+        #expect(settings.general.restoreEnabled)
+        #expect(ConfigKey.changes(from: ClientSettings(general: GeneralSettings(restoreShellTabs: true)), to: settings) == [.restoreShellTabs])
+    }
+}
+
 /// `state.notify_on_done` の読み書き（add-program-status tasks 7.4）。
 @Suite struct NotifyOnDoneSettingTests {
     @Test func readDefaultsToTrueAndKeepsAnExplicitFalse() {

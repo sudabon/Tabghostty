@@ -172,3 +172,60 @@ func TestLiveRestoreStagesTheSecondTabWithoutRunningIt(t *testing.T) {
 			strings.Count(out, "WT_STAGED"), out)
 	}
 }
+
+// Tabghostty: restore-all-tabs — against real shells, a shell entry reopens in
+// its directory with its memo and mute and nothing typed, between agent tabs.
+func TestLiveRestoreReopensAMutedShellTabWithNothingTyped(t *testing.T) {
+	mgr, snapshotPath := liveRestoreEnv(t, `{"enabled":true,"max_sessions":8,"max_age_hours":72,
+		"shell_tabs":true,"max_shell_tabs":32,"commands":{"claude":"echo WT_RESUMED_CLAUDE"}}`)
+
+	root := t.TempDir()
+	if resolved, err := filepath.EvalSymlinks(root); err == nil {
+		root = resolved
+	}
+	shellDir, agentDir := filepath.Join(root, "shell"), filepath.Join(root, "agent")
+	for _, p := range []string{shellDir, agentDir} {
+		if err := os.MkdirAll(p, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	snap := restore.Snapshot{UpdatedAt: time.Now(), Sessions: []restore.Entry{
+		{Order: 0, Cwd: shellDir, Memo: "ビルド", Kind: restore.KindShell, NotificationsMuted: true, SeenAt: time.Now()},
+		{Order: 1, Cwd: agentDir, Agent: "claude", Kind: restore.KindAgent, SeenAt: time.Now()},
+	}}
+	if err := restore.Save(snapshotPath, snap); err != nil {
+		t.Fatal(err)
+	}
+
+	cfg := config.RestoreConfig{
+		Enabled: true, MaxSessions: 8, MaxAgeHours: 72, ShellTabs: true, MaxShellTabs: 32,
+		Commands: map[string]string{"claude": "echo WT_RESUMED_CLAUDE"},
+	}
+	if got := runRestore(mgr, cfg, snapshotPath, nil); got != 2 {
+		t.Fatalf("restored = %d, want 2", got)
+	}
+
+	list := mgr.List()
+	if len(list) != 2 {
+		t.Fatalf("sessions = %d, want 2", len(list))
+	}
+	shell, agent := list[0], list[1]
+	if shell.Cwd != shellDir || shell.Memo != "ビルド" || !shell.NotificationsMuted {
+		t.Fatalf("shell tab = %+v, want cwd %s, its memo and muted", shell, shellDir)
+	}
+	if agent.Cwd != agentDir || agent.NotificationsMuted {
+		t.Fatalf("agent tab = %+v, want cwd %s and not muted", agent, agentDir)
+	}
+
+	waitForOutput(t, mgr, agent.ID, "WT_RESUMED_CLAUDE")
+	// The agent tab got its command; give the shell tab the same grace and
+	// confirm nothing was ever typed into it.
+	time.Sleep(500 * time.Millisecond)
+	s, ok := mgr.Get(shell.ID)
+	if !ok {
+		t.Fatal("shell tab went away")
+	}
+	if out := string(s.Ring.Bytes()); strings.Contains(out, "echo") || strings.Contains(out, "WT_RESUMED") {
+		t.Fatalf("shell tab received input, want nothing typed\noutput:\n%s", out)
+	}
+}

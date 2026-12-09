@@ -15,10 +15,16 @@ const (
 	readyPollTimeout = 2000 * time.Millisecond
 )
 
-// CreateRestored creates a session at cwd carrying memo. It exists so restore
-// can reproduce a recorded tab in one step; everything else about the session
-// is identical to a user-created one.
-func (m *Manager) CreateRestored(cwd, memo string) (*Session, error) {
+// CreateRestored creates a session at cwd carrying memo and the recorded
+// notification mute. It exists so restore can reproduce a recorded tab, agent
+// or shell, in one step; everything else about the session is identical to a
+// user-created one.
+//
+// The mute is in place when this returns, so it is set before any resume
+// command is typed into the tab. No change is announced: restore runs before
+// any client can connect, and a client that connects later reads the mute from
+// the session list.
+func (m *Manager) CreateRestored(cwd, memo string, notificationsMuted bool) (*Session, error) {
 	s, err := m.Create(cwd)
 	if err != nil {
 		return nil, err
@@ -28,6 +34,15 @@ func (m *Manager) CreateRestored(cwd, memo string) (*Session, error) {
 		// must not cost us the restored tab.
 		if err := s.SetMemo(memo); err != nil && m.logger != nil {
 			m.logger.Printf("restore: session %s memo: %v", s.ID, err)
+		}
+	}
+	if notificationsMuted {
+		// Applied apart from the memo: Patch drops every field when the memo
+		// is rejected, and the mute must survive a rejected memo.
+		// Tabghostty: restore-all-tabs.
+		muted := true
+		if err := s.Patch(nil, &muted); err != nil && m.logger != nil {
+			m.logger.Printf("restore: session %s mute: %v", s.ID, err)
 		}
 	}
 	return s, nil

@@ -20,29 +20,39 @@ type Observed struct {
 	Cwd   string
 	Memo  string
 	Agent string
+	// NotificationsMuted is whether the tab's notifications are muted.
+	NotificationsMuted bool
+	// Exited is whether the tab's shell has exited. It is a flag rather than
+	// the session state so this package need not know the session states.
+	Exited bool
 }
 
 // Entries builds the snapshot entries for a set of live sessions, in the order
-// given. A session is recorded only when it has a detected agent whose resume
-// command resolves, because an entry that could never be restored is noise the
-// next start would have to skip anyway.
+// given. Every tab that is still running and has a working directory is
+// recorded: a tab whose detected agent has a resume command as an agent entry,
+// and any other tab as a shell entry, which carries no agent because nothing
+// will be run in it. An exited tab, or one with no directory to reopen in, is
+// left out. Configuration that only decides what to restore, such as
+// restore.shell_tabs and the limits, is applied when restoring, not here.
 func Entries(observed []Observed, overrides map[string]string, now time.Time) []Entry {
 	out := make([]Entry, 0, len(observed))
 	for _, o := range observed {
-		if !Restorable(o.Agent, overrides) {
+		if o.Exited || o.Cwd == "" {
 			continue
 		}
-		if o.Cwd == "" {
-			continue
+		e := Entry{
+			Order:              o.Order,
+			Cwd:                o.Cwd,
+			Memo:               o.Memo,
+			SeenAt:             now,
+			Kind:               KindShell,
+			NotificationsMuted: o.NotificationsMuted,
 		}
-		out = append(out, Entry{
-			Order:  o.Order,
-			Cwd:    o.Cwd,
-			Memo:   o.Memo,
-			Agent:  o.Agent,
-			SeenAt: now,
-			Kind:   KindAgent,
-		})
+		if Restorable(o.Agent, overrides) {
+			e.Kind = KindAgent
+			e.Agent = o.Agent
+		}
+		out = append(out, e)
 	}
 	return out
 }
@@ -73,7 +83,7 @@ type Recorder struct {
 	mu      sync.Mutex
 	written []Entry
 	// haveWritten separates "wrote an empty set" from "never wrote", so the
-	// first tick with no agent sessions still clears a stale snapshot.
+	// first tick with no tabs still clears a stale snapshot.
 	haveWritten bool
 }
 
@@ -154,7 +164,8 @@ func (r *Recorder) Stop() {
 }
 
 // entriesEqual compares two entry sets ignoring SeenAt, which advances on every
-// tick and would otherwise make every comparison differ.
+// tick and would otherwise make every comparison differ. Every other field
+// counts, so a change of kind or of mute alone rewrites the snapshot.
 func entriesEqual(a, b []Entry) bool {
 	if len(a) != len(b) {
 		return false
