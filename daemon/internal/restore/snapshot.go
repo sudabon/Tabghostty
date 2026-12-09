@@ -13,17 +13,31 @@ import (
 	"time"
 )
 
-// Version is the snapshot schema version. A snapshot written by a different
-// version is treated as absent rather than as an error.
-const Version = 1
+// Version is the snapshot schema version Save writes. Load reads versions 1
+// and 2; a snapshot of any other version is treated as absent rather than as
+// an error.
+const Version = 2
 
-// Entry describes one recorded agent session.
+// KindAgent marks an entry recorded from a coding-agent tab. An entry without
+// a kind is read as this kind.
+const KindAgent = "agent"
+
+// Entry describes one recorded tab.
 type Entry struct {
 	Order  int       `json:"order"`
 	Cwd    string    `json:"cwd"`
 	Memo   string    `json:"memo"`
 	Agent  string    `json:"agent"`
 	SeenAt time.Time `json:"seen_at"`
+	// Kind is the kind of tab the entry describes, such as KindAgent.
+	Kind string `json:"kind,omitempty"`
+	// Argv is a resume command recorded as an argument list. Nothing types it
+	// into a tab until a trust check for recorded commands exists.
+	Argv []string `json:"argv,omitempty"`
+	// ResumeSource says where Argv was obtained.
+	ResumeSource string `json:"resume_source,omitempty"`
+	// NotificationsMuted is whether the tab's notifications were muted.
+	NotificationsMuted bool `json:"notifications_muted,omitempty"`
 }
 
 // Snapshot is the on-disk form of the recorded session set.
@@ -76,6 +90,11 @@ func Save(path string, snap Snapshot) error {
 // JSON, or unknown schema version is not an error the daemon should fail on:
 // Load returns an empty snapshot plus a reason the caller can log, so startup
 // continues with no restored sessions.
+//
+// Versions 1 and 2 are both read, so the first start after an update still
+// finds the tabs the previous daemon recorded. Whatever version was read, the
+// result is in the current shape: every entry has a kind, and Version is the
+// current one. Load never rewrites the file; the recorder's first write does.
 func Load(path string) (Snapshot, error) {
 	data, err := os.ReadFile(path)
 	if errors.Is(err, os.ErrNotExist) {
@@ -88,8 +107,27 @@ func Load(path string) (Snapshot, error) {
 	if err := json.Unmarshal(data, &snap); err != nil {
 		return Snapshot{Version: Version}, fmt.Errorf("parse restore snapshot %s: %w", path, err)
 	}
-	if snap.Version != Version {
-		return Snapshot{Version: Version}, fmt.Errorf("restore snapshot %s has version %d, want %d", path, snap.Version, Version)
+	switch snap.Version {
+	case 1:
+		// Version 1 recorded agent tabs only and had none of the later keys.
+		// Any found here were added by hand; argv in particular may one day be
+		// typed into a tab, so it must not ride in on an old file.
+		for i := range snap.Sessions {
+			e := &snap.Sessions[i]
+			e.Kind = KindAgent
+			e.Argv = nil
+			e.ResumeSource = ""
+			e.NotificationsMuted = false
+		}
+	case 2:
+		for i := range snap.Sessions {
+			if snap.Sessions[i].Kind == "" {
+				snap.Sessions[i].Kind = KindAgent
+			}
+		}
+	default:
+		return Snapshot{Version: Version}, fmt.Errorf("restore snapshot %s has unsupported version %d (reads 1 and 2)", path, snap.Version)
 	}
+	snap.Version = Version
 	return snap, nil
 }

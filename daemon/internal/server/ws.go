@@ -21,6 +21,9 @@ import (
 const (
 	notifyKindAgentIdle    = "agent_idle"
 	notifyKindAgentBlocked = "agent_blocked"
+	// Tabghostty: add-program-status. Reported completion and failure.
+	notifyKindAgentDone  = "agent_done"
+	notifyKindAgentError = "agent_error"
 )
 
 var upgrader = websocket.Upgrader{
@@ -293,8 +296,13 @@ func (h *Hub) flushAttachPending(c *wsClient, sid string) (overflowed bool) {
 }
 
 func (h *Hub) broadcastStateFromEvent(s *session.Session, ev osc.Event) {
-	if ev.Kind == osc.EventNotify {
+	switch ev.Kind {
+	case osc.EventNotify:
 		h.broadcastNotify(s, ev)
+		return
+	case osc.EventProgramStatus, osc.EventTerminalReset:
+		// Tabghostty: add-program-status. Neither changes the session's
+		// shell state; the agent state they affect goes out as agent_state.
 		return
 	}
 	h.broadcastState(s.Info())
@@ -358,7 +366,7 @@ func (h *Hub) onAgentSnapshot(snap agentdetect.Snapshot) {
 	h.mu.Unlock()
 	h.broadcastAgentState(snap)
 
-	kind, body, ok := attentionEvent(prev, snap.State)
+	kind, body, ok := attentionEvent(prev, snap)
 	if !ok {
 		return
 	}
@@ -367,6 +375,10 @@ func (h *Hub) onAgentSnapshot(snap agentdetect.Snapshot) {
 	}
 	st := h.cfg.Get().State
 	if kind == notifyKindAgentBlocked && !st.NotifyOnBlocked {
+		return
+	}
+	if (kind == notifyKindAgentDone || kind == notifyKindAgentError) &&
+		(!st.Enabled || !st.ProgramStatus || !st.NotifyOnDone) {
 		return
 	}
 	// A prompt return is screen-derived, so it cannot outlive detection, and it
@@ -384,13 +396,17 @@ func (h *Hub) onAgentSnapshot(snap agentdetect.Snapshot) {
 	if !h.allowAttention(snap.SessionID) {
 		return
 	}
+	source := "screen"
+	if snap.Signal == agentdetect.SignalProgram {
+		source = "program"
+	}
 	payload := map[string]any{
 		"t":      "notify",
 		"sid":    s.ID,
 		"title":  h.agentDisplayName(snap.AgentID),
 		"body":   body,
 		"kind":   kind,
-		"source": "screen",
+		"source": source,
 	}
 	for _, c := range h.clientSnapshot() {
 		h.send(c, payload)
@@ -398,18 +414,35 @@ func (h *Hub) onAgentSnapshot(snap agentdetect.Snapshot) {
 }
 
 // attentionEvent classifies an agent state transition as an attention event.
+// prev is "" for a session seen for the first time, which counts as none.
 // Entering `idle` from `none` is a session's initial idle-safe resolution and
 // entering it from `blocked` follows a user response, so neither asks for
-// attention.
-func attentionEvent(prev, next agentdetect.State) (kind, body string, ok bool) {
+// attention. A program's reported `idle` never does either; its `done` and
+// `error` do, except straight from none (an old result on a new session).
+func attentionEvent(prev agentdetect.State, snap agentdetect.Snapshot) (kind, body string, ok bool) {
+	if prev == "" {
+		prev = agentdetect.StateNone
+	}
+	next := snap.State
 	switch {
+	case next == agentdetect.StateDone && prev != agentdetect.StateDone && prev != agentdetect.StateNone:
+		return notifyKindAgentDone, messageOr(snap.Message, "Done"), true
+	case next == agentdetect.StateError && prev != agentdetect.StateError && prev != agentdetect.StateNone:
+		return notifyKindAgentError, messageOr(snap.Message, "Error"), true
 	case next == agentdetect.StateBlocked && prev != agentdetect.StateBlocked:
 		return notifyKindAgentBlocked, "Waiting for input", true
-	case next == agentdetect.StateIdle && prev == agentdetect.StateWorking:
+	case next == agentdetect.StateIdle && prev == agentdetect.StateWorking && snap.Signal != agentdetect.SignalProgram:
 		return notifyKindAgentIdle, "Ready for input", true
 	default:
 		return "", "", false
 	}
+}
+
+func messageOr(message, fallback string) string {
+	if strings.TrimSpace(message) == "" {
+		return fallback
+	}
+	return message
 }
 
 func (h *Hub) agentDisplayName(id string) string {
@@ -580,6 +613,14 @@ func agentStateMsg(snap agentdetect.Snapshot) map[string]any {
 	}
 	if snap.Detail != "" {
 		payload["agent_state_detail"] = snap.Detail
+	}
+	// Tabghostty: add-program-status (daemon-connection「Agent state message
+	// and progress」).
+	if snap.Message != "" {
+		payload["agent_state_message"] = snap.Message
+	}
+	if snap.Progress != nil {
+		payload["agent_state_progress"] = *snap.Progress
 	}
 	return payload
 }

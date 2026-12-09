@@ -4,6 +4,8 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"github.com/sudabon/webtabinal/internal/programstatus"
 )
 
 // Options configures a manager-level engine.
@@ -219,6 +221,23 @@ func (e *Engine) OnCommandEnd(sessionID string) {
 func (e *Engine) OnPrompt(sessionID string) {
 	if d := e.lookup(sessionID); d != nil {
 		d.OnPrompt()
+	}
+}
+
+// OnProgramStatus sets a session's program status (nil when it has none)
+// and applies it at once. Tabghostty: add-program-status.
+func (e *Engine) OnProgramStatus(sessionID string, agg *programstatus.Aggregate) {
+	if d := e.lookup(sessionID); d != nil {
+		d.OnProgramStatus(agg)
+	}
+}
+
+// SetProgramStatus sets a session's program status without recomputing, for
+// a caller that delivers a shell event (prompt, command start or end) right
+// after, whose recomputation then sees both at once.
+func (e *Engine) SetProgramStatus(sessionID string, agg *programstatus.Aggregate) {
+	if d := e.lookup(sessionID); d != nil {
+		d.SetProgramStatus(agg)
 	}
 }
 

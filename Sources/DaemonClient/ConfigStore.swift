@@ -20,6 +20,8 @@ public enum ConfigKey: String, CaseIterable, Sendable {
     case stateEnabled
     case stateNotifyOnBlocked
     case stateNotifyOnIdle
+    /// `state.notify_on_done`（add-program-status）。
+    case stateNotifyOnDone
     case stateDebounceMs
     case stateQuiescenceMs
     case stateBottomLines
@@ -71,6 +73,7 @@ public enum ConfigKey: String, CaseIterable, Sendable {
         case .stateEnabled: Accessor(\.state.enabled)
         case .stateNotifyOnBlocked: Accessor(\.state.notifyOnBlocked)
         case .stateNotifyOnIdle: Accessor(\.state.notifyOnIdle)
+        case .stateNotifyOnDone: Accessor(\.state.notifyOnDone)
         case .stateDebounceMs: Accessor(\.state.debounceMs)
         case .stateQuiescenceMs: Accessor(\.state.quiescenceMs)
         case .stateBottomLines: Accessor(\.state.bottomLines)

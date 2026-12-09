@@ -35,6 +35,11 @@ const (
 	StateIdle    State = "idle"
 	StateWorking State = "working"
 	StateBlocked State = "blocked"
+	// StateDone and StateError come only from a program's own status report
+	// (OSC 7501); screen inference never produces them. Tabghostty:
+	// add-program-status.
+	StateDone  State = "done"
+	StateError State = "error"
 )
 
 // Signal identifies which observation last wrote the current state.
@@ -48,6 +53,9 @@ const (
 	SignalCommand  Signal = "command"
 	SignalProcess  Signal = "process"
 	SignalFallback Signal = "fallback"
+	// SignalProgram means the state came from the program's own status
+	// report (OSC 7501). Tabghostty: add-program-status.
+	SignalProgram Signal = "program"
 )
 
 // Authority is a manifest-declared right to write a state from a signal.
@@ -68,6 +76,11 @@ type Snapshot struct {
 	Since     time.Time
 	Signal    Signal
 	Detail    string
+	// Message and Progress carry the program status's msg and progress while
+	// the state comes from it (Signal is SignalProgram). Tabghostty:
+	// add-program-status.
+	Message  string
+	Progress *int
 }
 
 // Clock supplies monotonic timestamps for debounce, activity, and quiescence.

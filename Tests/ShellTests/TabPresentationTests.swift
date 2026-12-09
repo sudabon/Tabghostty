@@ -189,3 +189,198 @@ import Testing
         #expect(sidebar.rows[0].isActive)
     }
 }
+
+/// spec: tab-sidebar「Agent state pill」の、申告による状態（add-program-status tasks 7.2）。
+@MainActor
+@Suite(.serialized) struct ProgramStatusPillTests {
+    // MARK: - pill の文言・種類・回る印・ラベル
+
+    @Test func doneAndErrorPills() throws {
+        let done = try #require(AgentPillModel(agent: "claude", state: "done", signal: "program"))
+        #expect(done.kind == .done)
+        #expect(done.text == "done")
+        #expect(!done.showsSpinner)
+        #expect(done.accessibilityLabel == "Claude Code done")
+
+        let error = try #require(AgentPillModel(agent: "terraform", state: "error", signal: "program"))
+        #expect(error.kind == .error)
+        #expect(error.text == "error")
+        #expect(!error.showsSpinner)
+        #expect(error.accessibilityLabel == "terraform error")
+    }
+
+    // Scenario: Reported permission wait（と question・auth）
+    @Test func reportedBlockedIsRewordedByKind() {
+        for (detail, text) in [("permission", "許可待ち"), ("question", "質問"), ("auth", "認証")] {
+            let pill = AgentPillModel(agent: "claude", state: "blocked", signal: "program", detail: detail)
+            #expect(pill?.kind == .blocked)
+            #expect(pill?.text == text)
+            #expect(pill?.accessibilityLabel == "Claude Code \(text)")
+        }
+        #expect(AgentPillModel(agent: "claude", state: "blocked", signal: "program")?.text == "blocked")
+        #expect(AgentPillModel(agent: "claude", state: "blocked", signal: "program", detail: "payment")?.text == "blocked")
+    }
+
+    // Scenario: Screen-detected detail is not reworded
+    @Test func screenDetectedBlockedIsNotReworded() {
+        #expect(AgentPillModel(agent: "claude", state: "blocked", signal: "screen", detail: "pattern=approval line=3")?.text == "blocked")
+        #expect(AgentPillModel(agent: "claude", state: "blocked", signal: "screen", detail: "permission")?.text == "blocked")
+        #expect(AgentPillModel(agent: "claude", state: "blocked", signal: "", detail: "auth")?.text == "blocked")
+    }
+
+    // Scenario: Progress
+    @Test func progressIsShownForWorkingAndBlockedOnly() {
+        #expect(AgentPillModel(agent: "claude", state: "working", signal: "program", progress: 50)?.text == "working 50%")
+        #expect(AgentPillModel(agent: "claude", state: "working", signal: "program", progress: 50)?.accessibilityLabel == "Claude Code working 50%")
+        #expect(AgentPillModel(agent: "claude", state: "blocked", signal: "program", detail: "permission", progress: 30)?.text == "許可待ち 30%")
+        #expect(AgentPillModel(agent: "claude", state: "working", signal: "program", progress: 0)?.text == "working 0%")
+        #expect(AgentPillModel(agent: "claude", state: "done", signal: "program", progress: 100)?.text == "done")
+        #expect(AgentPillModel(agent: "claude", state: "idle", signal: "program", progress: 10)?.text == "idle")
+    }
+
+    // Scenario: Message tooltip
+    @Test func messageIsTheTooltip() {
+        #expect(AgentPillModel(agent: "claude", state: "working", signal: "program", message: "Running tests")?.toolTip == "Running tests")
+        #expect(AgentPillModel(agent: "claude", state: "working", signal: "program")?.toolTip == "Claude Code working")
+        #expect(AgentPillModel(agent: "claude", state: "working", signal: "program", message: "  ")?.toolTip == "Claude Code working")
+    }
+
+    // Scenario: Unknown state / No agent
+    @Test func unknownAndNoneStatesShowNoPill() {
+        #expect(AgentPillModel(agent: "x", state: "paused", signal: "program") == nil)
+        #expect(AgentPillModel(agent: "", state: "none") == nil)
+        #expect(TabRowModel(session: SessionInfo(id: "s", agent: "x", agentState: "paused"), isActive: false, isUnread: false).pill == nil)
+    }
+
+    @Test func seenDoneLooksLikeIdle() throws {
+        let seen = try #require(AgentPillModel(agent: "claude", state: "done", signal: "program", message: "Finished", doneSeen: true))
+        let idle = try #require(AgentPillModel(agent: "claude", state: "idle", signal: "program", message: "Finished"))
+        #expect(seen == idle)
+        #expect(seen.kind == .idle)
+        #expect(seen.text == "idle")
+        // done 以外は、見たかどうかで変わらない。
+        #expect(AgentPillModel(agent: "claude", state: "error", signal: "program", doneSeen: true)?.kind == .error)
+    }
+
+    @Test func rowModelPassesTheProgramFieldsToThePill() {
+        let session = SessionInfo(
+            id: "s", agent: "claude", agentState: "blocked", agentStateSignal: "program",
+            agentStateDetail: "question", agentStateMessage: "Which branch?", agentStateProgress: 20
+        )
+        let row = TabRowModel(session: session, isActive: false, isUnread: false)
+        #expect(row.pill?.text == "質問 20%")
+        #expect(row.pill?.toolTip == "Which branch?")
+    }
+
+    // MARK: - pill のビュー（色・回る印・ツールチップ）
+
+    @Test func pillViewColorsForDoneAndError() {
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 200, height: 40), styleMask: [.titled], backing: .buffered, defer: true)
+        window.isReleasedWhenClosed = false
+        let pill = AgentStatePillView(palette: .dark)
+        pill.reduceMotion = { false }
+        window.contentView?.addSubview(pill)
+
+        pill.model = AgentPillModel(agent: "claude", state: "done", signal: "program", message: "Refactor finished")
+        #expect(pill.text == "done")
+        #expect(!pill.showsSpinner)
+        #expect(!pill.isSpinnerAnimating)
+        #expect(pill.textColor == ChromePalette.dark.accent.nsColor)
+        #expect(pill.toolTip == "Refactor finished")
+        #expect(pill.accessibilityLabel() == "Claude Code done")
+
+        pill.model = AgentPillModel(agent: "claude", state: "error", signal: "program")
+        #expect(pill.text == "error")
+        #expect(!pill.showsSpinner)
+        #expect(pill.textColor == ChromePalette.dark.dangerText.nsColor)
+        #expect(pill.toolTip == "Claude Code error")
+
+        pill.model = AgentPillModel(agent: "claude", state: "blocked", signal: "program", detail: "permission")
+        #expect(pill.text == "許可待ち")
+        #expect(pill.textColor == ChromePalette.dark.dangerText.nsColor)
+
+        pill.model = AgentPillModel(agent: "claude", state: "working", signal: "program", progress: 50)
+        #expect(pill.text == "working 50%")
+        #expect(pill.showsSpinner)
+        #expect(pill.isSpinnerAnimating)
+        #expect(pill.textColor == ChromePalette.dark.accent.nsColor)
+
+        pill.model = AgentPillModel(agent: "claude", state: "done", signal: "program", doneSeen: true)
+        #expect(pill.text == "idle")
+        #expect(pill.textColor == ChromePalette.dark.muted.nsColor)
+    }
+
+    // MARK: - 見た done（SeenDoneTracker と TabShellController）
+
+    private func agentState(_ harness: ShellHarness, _ sid: String, _ state: String, since: String) {
+        harness.store.apply(harness.frame(
+            #"{"t":"agent_state","sid":"\#(sid)","agent":"claude","agent_state":"\#(state)","agent_state_since":"\#(since)","agent_state_signal":"program"}"#
+        ))
+    }
+
+    private func pill(_ harness: ShellHarness, _ sid: String) -> AgentPillModel? {
+        harness.shell.sidebar.rows.first { $0.id == sid }?.pill
+    }
+
+    // Scenario: Selected done tab
+    @Test func selectedDoneTabLooksIdleUntilItsStateChanges() async throws {
+        let harness = try ShellHarness()
+        await harness.liveSessions([session("a"), session("b")])
+        agentState(harness, "b", "working", since: "2026-12-09T00:00:00Z")
+        agentState(harness, "b", "done", since: "2026-12-09T00:01:00Z")
+        #expect(pill(harness, "b")?.text == "done")
+
+        harness.shell.select("b")
+        #expect(pill(harness, "b")?.kind == .idle)
+        #expect(pill(harness, "b")?.text == "idle")
+
+        harness.shell.select("a")
+        #expect(pill(harness, "b")?.text == "idle")
+
+        agentState(harness, "b", "working", since: "2026-12-09T00:02:00Z")
+        #expect(pill(harness, "b")?.text == "working")
+        agentState(harness, "b", "done", since: "2026-12-09T00:03:00Z")
+        #expect(pill(harness, "b")?.text == "done")
+    }
+
+    // Scenario: Done while active
+    @Test func doneWhileActiveStaysDoneUntilTheUserLeaves() async throws {
+        let harness = try ShellHarness()
+        await harness.liveSessions([session("a"), session("b")])
+        #expect(harness.store.activeSessionID == "a")
+        agentState(harness, "a", "working", since: "2026-12-09T00:00:00Z")
+        agentState(harness, "a", "done", since: "2026-12-09T00:01:00Z")
+        #expect(pill(harness, "a")?.text == "done")
+
+        harness.shell.select("b")
+        #expect(pill(harness, "a")?.text == "idle")
+        #expect(pill(harness, "a")?.kind == .idle)
+    }
+
+    @Test func seenDoneIsForgottenWhenTheSessionGoes() async throws {
+        let harness = try ShellHarness()
+        await harness.liveSessions([session("a"), session("b")])
+        agentState(harness, "b", "done", since: "2026-12-09T00:01:00Z")
+        harness.shell.select("b")
+        #expect(harness.shell.seenDone.contains("b"))
+        await harness.deliver(.sessions([session("a")]))
+        #expect(!harness.shell.seenDone.contains("b"))
+    }
+
+    @Test func trackerMarksOnlyDoneTabsOnActiveChanges() {
+        let tracker = SeenDoneTracker()
+        var done = SessionInfo(id: "d", agent: "claude", agentState: "done", agentStateSince: "t1")
+        let working = SessionInfo(id: "w", agent: "claude", agentState: "working", agentStateSince: "t1")
+        tracker.update(sessions: [done, working], activeID: "w")
+        #expect(tracker.seenIDs.isEmpty)
+        tracker.update(sessions: [done, working], activeID: "d")
+        #expect(tracker.seenIDs == ["d"])
+        // 同じ done のまま一覧が届き直しても（再接続など）、見たままにする。
+        tracker.update(sessions: [done, working], activeID: "d")
+        #expect(tracker.seenIDs == ["d"])
+        // since が変われば（次の done）、見ていないことにする。
+        done.agentStateSince = "t2"
+        tracker.update(sessions: [done, working], activeID: "d")
+        #expect(tracker.seenIDs.isEmpty)
+    }
+}

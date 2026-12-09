@@ -73,6 +73,12 @@ public final class SettingsWindowController: NSWindowController, NSWindowDelegat
         return tabs.tabViewItems.indices.contains(index) ? tabs.tabViewItems[index].label : nil
     }
 
+    /// 接続中のデーモンが宣言した対応機能（`SessionStore.capabilities`）。変わるたびに渡す（add-program-status）。
+    public var capabilities: Set<String> {
+        get { notificationsPane.capabilities }
+        set { notificationsPane.capabilities = newValue }
+    }
+
     /// 「外観」を選んで開く。通知の許可の表示を更新する。
     public func present(makeKey: Bool = true) {
         tabs.selectedTabViewItemIndex = 0

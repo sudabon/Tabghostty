@@ -62,8 +62,8 @@ public enum NotificationDecision {
             content = completionContent(finished)
             minDurationMs = config.minDurationMs
             runMs = finished.runMs
-        case .agentWaiting(_, let title, let body):
-            guard let wait = agentWaitContent(title: title, body: body, command: session?.command) else { return .none }
+        case .agentWaiting(_, let title, let body, let kind):
+            guard let wait = agentWaitContent(title: title, body: body, command: session?.command, kind: kind) else { return .none }
             content = wait
         }
         guard shouldRaise(
@@ -123,13 +123,21 @@ public enum NotificationDecision {
 
     /// 待ちイベントの内容（`agentWaitContent`）。title と body が両方空なら nil。
     /// title が空なら、セッションのコマンド、`Tabghostty` の順に使う。
-    public static func agentWaitContent(title: String, body: String, command: String?) -> NotificationContent? {
+    /// `kind` が `agent_done` なら title の前に `✓ `、`agent_error` なら `✗ ` を付ける（add-program-status。
+    /// コマンドの完了の通知と同じ印）。ほかの種類と nil は今までどおり。
+    public static func agentWaitContent(title: String, body: String, command: String?, kind: String? = nil) -> NotificationContent? {
         let trimmedTitle = title.trimmingCharacters(in: .whitespacesAndNewlines)
         let trimmedBody = body.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmedTitle.isEmpty || !trimmedBody.isEmpty else { return nil }
         let trimmedCommand = command?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         let fallback = trimmedCommand.isEmpty ? "Tabghostty" : trimmedCommand
-        return NotificationContent(title: trimmedTitle.isEmpty ? fallback : trimmedTitle, body: trimmedBody)
+        var shownTitle = trimmedTitle.isEmpty ? fallback : trimmedTitle
+        switch kind {
+        case "agent_done": shownTitle = "✓ " + shownTitle
+        case "agent_error": shownTitle = "✗ " + shownTitle
+        default: break
+        }
+        return NotificationContent(title: shownTitle, body: trimmedBody)
     }
 
     /// 完了イベントの内容。title は `✓ <command>`（exit が 0 か不明）か `✗ <command> (exit N)`、

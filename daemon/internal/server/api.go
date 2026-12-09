@@ -5,6 +5,7 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -109,6 +110,10 @@ func (s *Server) handlePatchConfig(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
+	var capsBefore []string
+	if s.hub != nil {
+		capsBefore = s.hub.capabilities()
+	}
 	cfg, err := s.cfg.Patch(patch)
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusBadRequest)
@@ -116,6 +121,13 @@ func (s *Server) handlePatchConfig(w http.ResponseWriter, r *http.Request) {
 	}
 	if s.hub != nil && s.hub.manager != nil {
 		s.hub.manager.ApplyStateConfig(cfg.State)
+	}
+	// Tabghostty: add-program-status. A setting that adds or removes a
+	// capability value is announced again to connected clients.
+	if s.hub != nil {
+		if capsAfter := s.hub.capabilities(); !slices.Equal(capsBefore, capsAfter) {
+			s.hub.broadcastHello(capsAfter)
+		}
 	}
 	writeJSON(w, http.StatusOK, cfg)
 }

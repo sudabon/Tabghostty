@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"encoding/json"
 	"fmt"
 	"log"
 	"os"
@@ -258,6 +259,71 @@ func TestRunRestoreStagesSecondTabInTheSameDirectory(t *testing.T) {
 	}
 	if mgr.sent[1] != "claude --continue" {
 		t.Fatalf("second input = %q, want it staged without a newline", mgr.sent[1])
+	}
+}
+
+// The first start after an update reads the snapshot the previous daemon wrote
+// in version 1. Save only writes the current version, so the file is written
+// by hand here.
+func TestRunRestoreFromAVersion1Snapshot(t *testing.T) {
+	dir := t.TempDir()
+	projA, projB := filepath.Join(dir, "a"), filepath.Join(dir, "b")
+	for _, p := range []string{projA, projB} {
+		if err := os.MkdirAll(p, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	quote := func(s string) string {
+		b, err := json.Marshal(s)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(b)
+	}
+	seen := quote(time.Now().UTC().Format(time.RFC3339Nano))
+	body := fmt.Sprintf(`{
+  "version": 1,
+  "updated_at": %[4]s,
+  "sessions": [
+    {"order": 2, "cwd": %[1]s, "memo": "", "agent": "claude", "seen_at": %[4]s},
+    {"order": 0, "cwd": %[1]s, "memo": "first", "agent": "claude", "seen_at": %[4]s},
+    {"order": 1, "cwd": %[2]s, "memo": %[3]s, "agent": "codex", "seen_at": %[4]s}
+  ]
+}
+`, quote(projA), quote(projB), quote("レビュー"), seen)
+	path := filepath.Join(dir, "restore.json")
+	if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	mgr := &fakeManager{}
+	logger, logs := testLogger()
+
+	got := runRestore(mgr, restoreConfig(), path, logger)
+
+	if got != 3 {
+		t.Fatalf("restored = %d, want 3; log:\n%s", got, logs.String())
+	}
+	wantCreated := []created{{cwd: projA, memo: "first"}, {cwd: projB, memo: "レビュー"}, {cwd: projA, memo: ""}}
+	if len(mgr.created) != len(wantCreated) {
+		t.Fatalf("created = %+v, want %+v", mgr.created, wantCreated)
+	}
+	for i := range wantCreated {
+		if mgr.created[i] != wantCreated[i] {
+			t.Fatalf("created = %+v, want %+v in recorded order", mgr.created, wantCreated)
+		}
+	}
+	wantSent := []string{"claude --continue\n", "codex resume --last\n", "claude --continue"}
+	if strings.Join(mgr.sent, "|") != strings.Join(wantSent, "|") {
+		t.Fatalf("sent = %q, want %q", mgr.sent, wantSent)
+	}
+	// Reading never rewrites the file; the recorder's first write moves it to
+	// the current version.
+	after, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(after) != body {
+		t.Fatalf("restore.json changed on read:\n%s", after)
 	}
 }
 

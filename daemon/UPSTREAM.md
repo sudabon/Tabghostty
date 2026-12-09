@@ -40,6 +40,11 @@ git -C ../webtabinal archive <commit> go.mod go.sum LICENSE cmd internal tests/f
 | `internal/server/testdata/binary_frames.json` | バイナリフレームの基準のバイト列（Go と Swift のテストが同じものを読む） |
 | `internal/server/contract_test.go`、`testdata/probe_unauthorized.http` | トークン無しの `GET /api/config` への応答の記録（`X-Tabghostty-Daemon: 1` を含む。Swift のプローブのテストが、これをデーモンだと認めるかを確かめる） |
 | `internal/server/capabilities.go`、`capabilities_test.go` | デーモンの対応機能一覧（`capabilities()`、`GET /api/capabilities` ハンドラ。`add-capabilities-handshake` design D3・D4） |
+| `internal/osc/program_status.go`、`program_status_test.go` | Program Status（OSC 7501）の報告と問い合わせの解析・検証・上限、問い合わせへの応答のバイト列、RIS の検出のテスト（`add-program-status` design D1） |
+| `internal/programstatus/`（`store.go`、`store_test.go`） | セッションごとの Program Status のレコード（置き換え、子孫の `clear`、寿命、見た `done`・`error`、256 件のあふれ）、集約、表示用テキストの見えない書式文字の除去（`add-program-status` design D3） |
+| `internal/agentdetect/program_status_test.go` | 申告が画面からの推定より優先されること、申告が消えたら推定に戻ること（`add-program-status` design D4） |
+| `internal/session/program_status_test.go` | 問い合わせへの応答（`CSI c` より先に書くこと）、設定で無効にしたときの動き、`Manager` への組み込み（`add-program-status` design D2・D5） |
+| `internal/server/notify_program_test.go`、`program_frames_test.go` | `agent_done`・`agent_error` の通知と重複排除、`agent_state` と `sessions` の新しい項目、`program_status` の宣言と `hello` の送り直し（`add-program-status` design D6） |
 | `tests/fixtures/agents/agy/1.5.19/` | `agy` 1.5.19 の入力フィクスチャ（`case.json`、`metadata.json`、`stream.raw`） |
 | `tests/fixtures/agents/**/screen.txt`、`screen.meta.json` | `make screens` が生成する最終画面（取り込み直した後は `make screens` で作り直す） |
 
@@ -58,8 +63,20 @@ git -C ../webtabinal archive <commit> go.mod go.sum LICENSE cmd internal tests/f
 | `internal/integration/`（`inject.go`, `inject_test.go`, `integration.go`, `integration.zsh`, `integration.bash`, `zdot/*`, `bash-inject/bashrc`） | 環境変数・関数名・内部変数接頭辞を `TABGHOSTTY_*` / `__tabghostty_*` / `__tg_*` に分離 |
 | `internal/session/session.go`、`shellenv_test.go`、`shellexit_test.go`、`locale_test.go`、`manager_test.go`、`manager_memo_test.go`、`restore.go` | セッション環境変数を `TABGHOSTTY_SESSION_ID` に変更、`dropForeignShellHooks` で親環境のすべての `WEBTABINAL_*` および `TABGHOSTTY_*` を除去、関連テストを更新 |
 | `internal/agentdetect/registry.go`、`loader_test.go`、`identity.go`、`identity_test.go`、`types.go`、`golden_test.go` | マニフェスト既定ディレクトリのコメント・テストを `Tabghostty` へ更新、同一ランク一致時のローカルマニフェスト優先、`IDAgy` 定数と `golden_test.go` の検証対象追加 |
-| `cmd/webtabinal/`（`main.go`, `notify.go`, `notify_test.go`, `hooks.go`, `hooks_test.go`, `snapshot.go`, `client.go`, `restore_live_test.go`） | `sessionEnvVar` を `"TABGHOSTTY_SESSION_ID"` に変更、`WEBTABINAL_SESSION_ID` がある入れ子環境では環境変数由来の `TABGHOSTTY_SESSION_ID` を無視するよう修正、出力メッセージと既定ポートを `Tabghostty` / `8643` に統一、`runServe()` のプレースホルダ警告ログを削除 |
+| `cmd/webtabinal/`（`main.go`, `notify.go`, `notify_test.go`, `hooks.go`, `hooks_test.go`, `snapshot.go`, `client.go`, `restore_live_test.go`, `restore_test.go`） | `sessionEnvVar` を `"TABGHOSTTY_SESSION_ID"` に変更、`WEBTABINAL_SESSION_ID` がある入れ子環境では環境変数由来の `TABGHOSTTY_SESSION_ID` を無視するよう修正、出力メッセージと既定ポートを `Tabghostty` / `8643` に統一、`runServe()` のプレースホルダ警告ログを削除。`restore-snapshot-v2`: `restore_test.go` に、版 1 の `restore.json` からの復元のテストを追加 |
 | `internal/static/static.go`、`placeholder/index.html` | ネイティブアプリ専用案内ページへ更新し、`placeholderMarker` を同期 |
+| `internal/osc/parser.go` | `add-program-status`: `EventProgramStatus`・`EventProgramStatusQuery`・`EventProgramStatusRejected`・`EventTerminalReset` と `Event.Program`・`Event.Reject` を追加。`parseOSC` に、シーケンス全体の長さを渡し、`7501;` を OSC 7 より前に判定する。`Feed` が OSC の外の `ESC c`（RIS）を、走査済みの位置（`Parser.scanned`）を持って 1 回ずつ検出する |
+| `internal/session/session.go` | `add-program-status`: `Session` に `programs`（`programstatus.Store`）と `programStatusEnabled` を持たせ、`CreateOpts.ProgramStatusEnabled` を追加。`handleEvents` で OSC 7501 の問い合わせに PTY へ直接答え（`writePTY` を `replyColorQueries` から切り出す）、無効なら問い合わせにも報告にも何もしない。受け取り・捨てた理由をログに出す（本文は出さない）。`Info` に `agent_state_message`・`agent_state_progress` |
+| `internal/session/detect.go` | `add-program-status`: `observeEvent` で報告・RIS・プロンプト・コマンドの開始と終了を `Store` に渡し、集約を検出器に渡す。`ApplyStateConfig` で、`state.enabled` か `state.program_status` が `false` なら全セッションの記録を消す |
+| `internal/session/manager.go` | `add-program-status`: セッションを作るときに `state.enabled && state.program_status` を読む関数を渡す。`enrich` で `agent_state_message`・`agent_state_progress` を写す。`handleExit` で `Store.OnExit` を呼ぶ |
+| `internal/agentdetect/types.go`、`detector.go`、`engine.go`、`evaluate.go` | `add-program-status`: `StateDone`・`StateError`・`SignalProgram`、`Snapshot.Message`・`Snapshot.Progress`。`Detector.program`・`applied`、`Engine.OnProgramStatus`・`SetProgramStatus`。`recomputeLocked` が申告を先に見て、申告が消えた直後は申告しなかったように推定し直す。`finishLocked` が、申告の間だけ `signal`・`detail`・`message`・`progress` の変化でも通知する（`since` は状態か `agent` の変化でだけ進む）。`AgentID` は `identity` → `app` → `program` |
+| `internal/server/ws.go` | `add-program-status`: `agentStateMsg` に `agent_state_message`・`agent_state_progress`。`broadcastStateFromEvent` が OSC 7501 の報告と RIS では `state` を送らない。`attentionEvent(prev, snap)` に `agent_done`・`agent_error`（`none` からは出さない、本文は `msg` か `Done`・`Error`）を足し、申告による `idle` では `agent_idle` を出さない。申告による通知の `source` は `program` |
+| `internal/server/capabilities.go` | `add-program-status`: `program_status`（`state.enabled && state.program_status` の間だけ）と `broadcastHello` を追加 |
+| `internal/server/capabilities_test.go` | `add-program-status`: 既定の設定で `caps` が空であることを前提にしていた 2 つのテストを、今の一覧（`hub.capabilities()`）と比べるように変更 |
+| `internal/server/api.go` | `add-program-status`: `PATCH /api/config` の前後で `caps` が変わったら、接続中のクライアントに `hello` を送り直す |
+| `internal/server/notify_scope_test.go` | `add-program-status`: テスト用の `agentHub` に検出エンジン（`eng`）を持たせる |
+| `internal/config/config.go`、`config_test.go` | `add-program-status`: `state.program_status`・`state.notify_on_done`（どちらも既定 `true`）とそのテスト |
+| `internal/restore/snapshot.go`、`snapshot_test.go`、`recorder.go`、`recorder_test.go`、`plan.go`、`plan_test.go` | `restore-snapshot-v2`: 復元スナップショットを版 2 にする（`Version = 2`、`KindAgent`、`Entry` の `kind`・`argv`・`resume_source`・`notifications_muted`。どれも `omitempty`）。`Load` が版 1 と版 2 を読み分け、版 1 の項目は `kind: "agent"` で、`argv`・`resume_source`・`notifications_muted` を捨てて読む。版 2 で `kind` の無い項目は `agent`。`Entries` が `Kind: KindAgent` を付け、`BuildPlan` が `agent` 以外の種類の項目を理由つきで飛ばす |
 
 ## 取り込み元から引き継いだ既知の問題
 

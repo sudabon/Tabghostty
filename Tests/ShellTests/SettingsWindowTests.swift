@@ -547,3 +547,74 @@ private func click(_ button: NSButton) {
         #expect(abs(split.sidebarWidth - 360) < 1)
     }
 }
+
+/// spec: settings-window「Completion and failure notification toggle」（add-program-status tasks 7.4）。
+@MainActor
+@Suite(.serialized) struct CompletionNotificationToggleTests {
+    private func harness(state: StateSettings = StateSettings()) -> SettingsHarness {
+        SettingsHarness(ClientSettings(tabs: TabSettings(notification: NotificationSettings(commands: [])), state: state))
+    }
+
+    // Scenario: Older daemon — `hello` が無い（対応機能が空）なら出さない。
+    @Test func hiddenWithoutTheCapability() {
+        let harness = harness()
+        let pane = harness.window.notificationsPane
+        #expect(harness.window.capabilities.isEmpty)
+        #expect(pane.notifyDoneRow.isHidden)
+        harness.window.capabilities = ["something_else"]
+        #expect(pane.notifyDoneRow.isHidden)
+    }
+
+    // `hello` で program_status が来ると出し、外れると隠す。
+    @Test func shownWhileTheDaemonAnnouncesProgramStatus() {
+        let harness = harness()
+        let pane = harness.window.notificationsPane
+        harness.window.capabilities = ["program_status"]
+        #expect(!pane.notifyDoneRow.isHidden)
+        #expect(pane.notifyDoneCheckbox.state == .on)
+        #expect(pane.notifyDoneCheckbox.isEnabled)
+        harness.window.capabilities = []
+        #expect(pane.notifyDoneRow.isHidden)
+    }
+
+    // Scenario: Turn off completion notifications
+    @Test func togglingSavesNotifyOnDone() async throws {
+        let harness = harness()
+        let pane = harness.window.notificationsPane
+        harness.window.capabilities = ["program_status"]
+        click(pane.notifyDoneCheckbox)
+        #expect(await waitUntil { !harness.config.committed.state.notifyOnDone && !pane.isSaving })
+        #expect(harness.api.patches == [ConfigPatch(state: .init(notifyOnDone: false))])
+        #expect(pane.notifyDoneCheckbox.state == .off)
+
+        // ほかのクライアントでの変更も反映する。
+        await pane.save(ConfigPatch(state: .init(notifyOnDone: true)))
+        #expect(pane.notifyDoneCheckbox.state == .on)
+    }
+
+    // Scenario: Detection off
+    @Test func disabledWhileDetectionIsOffOrSaving() async throws {
+        let harness = harness()
+        let pane = harness.window.notificationsPane
+        harness.window.capabilities = ["program_status"]
+        click(pane.stateEnabledCheckbox)
+        #expect(await waitUntil { harness.config.committed.state.enabled == false && !pane.isSaving })
+        #expect(!pane.notifyDoneCheckbox.isEnabled)
+        click(pane.stateEnabledCheckbox)
+        #expect(await waitUntil { harness.config.committed.state.enabled && !pane.isSaving })
+        #expect(pane.notifyDoneCheckbox.isEnabled)
+
+        harness.api.holdPatches(true)
+        click(pane.notifyDoneCheckbox)
+        #expect(await waitUntil { pane.isSaving })
+        #expect(!pane.notifyDoneCheckbox.isEnabled)
+        harness.api.holdPatches(false)
+        #expect(await waitUntil { !pane.isSaving })
+    }
+
+    @Test func detectionOffFromTheStartDisablesIt() {
+        let harness = harness(state: StateSettings(enabled: false))
+        harness.window.capabilities = ["program_status"]
+        #expect(!harness.window.notificationsPane.notifyDoneCheckbox.isEnabled)
+    }
+}

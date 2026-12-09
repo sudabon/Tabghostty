@@ -37,16 +37,17 @@
 ### D1. パーサ（`internal/osc/parser.go`、新規 `program_status.go`）
 
 - `EventKind` に `EventProgramStatus`、`EventProgramStatusQuery`、`EventTerminalReset` を足し、`Event` に `Program *ProgramReport` を足す（`ProgramReport` の形は指示書 F1.4 D1 のとおり。`Progress *int`、`Title` と `Msg` はデコード済み）。
+- 報告ごと捨てた報告は `EventProgramStatusRejected`（`Event.Reject` に理由）として返す（実装で足した。D10 の「捨てた理由」のログのためだけで、`session.handleEvents` がログに出して止め、`onEvent` には渡さない）。
 - `parseOSC` で、色の問い合わせの次、OSC 7 より前に `7501;` を判定する（OSC 9 系の判定より前であればよい）。ペイロードがちょうど `7501;?` なら `EventProgramStatusQuery`。
 - 検証は次の順に行う。各段で「報告ごと捨てる」か「その組だけ捨てる」かを決め、表駆動テストの 1 行を 1 つの規則に対応させる。
   1. シーケンス全体の長さ（`ESC ]` から終端まで。`Feed` が終端の長さを知っているので、`parseOSC` に渡す）。4096 バイトを超えたら報告ごと捨てる。
-  2. 空白（スペースとタブ）を除き、`:` で組に分ける。
+  2. `:` で組に分け、各組を最初の `=` でキーと値に分け、キーと値の前後のスペースとタブを除く（Rex「Whitespace around keys and values is removed」。内側の空白は残るので、その組は 4 で捨てる）。`=` の無い組はキーを持たないので、3 の対象にせず 4 で捨てる。
   3. 各組のキーの長さ。16 バイトを超えるキーが 1 つでもあれば報告ごと捨てる（キーの文字の検査や、既知かどうかより先に見る）。
   4. 組の形（`=` の有無、キーが `[a-z]+`、値の文字）。外れた組だけを捨てる。
   5. 既知のキーだけを、後勝ちで拾う。
   6. `state` が無い・未知なら報告ごと捨てる。
-  7. `id`・`app`・`title`・`msg` の上限と文法、base64、UTF-8、制御文字。外れたら報告ごと捨てる。
-  8. `kind` と `progress` は、外れたら無いものとする。
+  7. `id` の上限と文法、`app` の長さ（32 バイト）、`title`・`msg` のエンコード後の長さ → base64（標準のアルファベット。末尾の `=` は任意。Rex「Padding is optional」）→ デコード後の長さ → UTF-8 → 制御文字。外れたら報告ごと捨てる。
+  8. `kind`・`progress`・`app` は、外れたら無いものとする。`progress` は 10 進の数字だけで書かれた 0〜100（**前提**: Rex は「整数。ほかは無いものとする」とだけ書き、符号や小数点を定めていないので、`+50`・`-5`・`50.5` は無いものとする）。`app` は空か、`[A-Za-z0-9_.+-]` の外の文字を含めば無いものとする（Rex「A value outside the character set is treated as absent」。33 バイト以上は 7 の上限で報告ごと捨てる）。
 - RIS: `Feed` は、OSC の外のバイトを、新しく受け取った分だけ 1 回ずつ走査し、`ESC c` を見つけたら `EventTerminalReset` を出す。`ESC` がチャンクの末尾にあるときは、次のチャンクの先頭とつなげて判定する。今の「末尾の 4096 バイトを残す」処理で同じバイトを 2 回見ると、RIS を 2 回出してしまうので、走査済みの位置を `Parser` に持つ。イベントの順序は、バイト列の中の位置の順にする（RIS の後の報告は消されない）。
 - `Feed` の内部バッファの上限（8192 バイト）は変えない。4096 バイトの報告を収められる。
 - 代わりの案: デーモンの `vtscreen/ghostty.go` で libghostty-vt の `OPT_PROGRAM_STATUS` を登録し、検証済みの報告を受け取る → `ghostty` タグの無い既定のビルド（`go test ./...` と charm の画面モデル）で動かない。画面モデルと状態の検出の責務も混ざる。採らない。ただし、ヘッダーの説明は規則の読み違いを見つける手がかりにする（Risks）。
@@ -54,7 +55,7 @@
 ### D2. 問い合わせへの応答（`internal/session/session.go`）
 
 - `handleEvents` で `EventProgramStatusQuery` を受けたら、`replyColorQueries` と同じく PTY に応答を書き、`onEvent` には渡さない。`handleEvents` は `onOutput` より前に走るので、応答は、そのチャンクがクライアントに届く前に書かれる。アプリの端末エンジンの `CSI c` への応答は、チャンクを受け取ってから WebSocket を往復するので、必ず後になる。テストでは、`onOutput` が呼ばれた時点で、PTY に応答が書かれ終わっていることを確かめる。
-- 応答の終端は、問い合わせの終端によらず `ESC \` にする（**前提**。指示書の D2 のとおり。libghostty-vt の説明は「問い合わせと同じ終端で返す」としているが、どちらも ST として正しい。Rex の原文で終端の指定があれば合わせる）。
+- 応答の終端は、問い合わせの終端によらず `ESC \` にする（**前提**。指示書の D2 のとおり。Rex の原文は応答を `... ST` と書くだけで、ST は `ESC \` か `BEL` のどちらでもよく、問い合わせと合わせることも求めていない。tasks 1.1 で確かめた）。
 - 有効かどうかは、`Manager` が `CreateOpts` で渡す関数（`state.enabled && state.program_status` を `config.Store` から読む）で決める。無効なら、問い合わせに答えず、`EventProgramStatus` も `onEvent` に渡さない。
 - アプリは replay 中の端末の応答を捨てる（terminal-session「No terminal responses during replay」）が、7501 の応答はデーモンが返すので影響を受けない。アプリの `TerminalCore` は `OPT_PROGRAM_STATUS` を登録しないので、二重に答えることも無い（tasks で確かめる）。
 
@@ -69,13 +70,15 @@
   | `OnPrompt()` | OSC 133 `A` | `working`・`blocked`・`idle` を消す |
   | `OnCommandEnd()` | OSC 133 `D` | 同上 |
   | `OnExit()` | シェルの終了 | 同上 |
-  | `OnCommandStart()` | OSC 133 `C`、OSC 9973 `cmd` | `done`・`error` を消す（**前提**。下を参照） |
+  | `OnCommandStart()` | OSC 133 `C`、OSC 9973 `cmd` | `done`・`error` に「見た」印を付ける（消さない。**前提**。下を参照） |
   | `OnReset()` | `EventTerminalReset` | 全部消す |
   | `Reset()` | 設定で無効にしたとき | 全部消す |
 
-- `OnCommandStart` は指示書に無い（**前提**）。指示書のとおりだと、`done` のレコードは置き換えか `clear` まで残り、その間は画面からの推定が止まる。同じタブで次に申告しないエージェント（cursor-agent など）を起動すると、その `blocked` が出ず、通知も出ない（F1.8 の「申告しないエージェントの判定が変わらない」に反する）。libghostty-vt の説明は「`done`・`error` は利用者が見るまで残す」としており、シェルで次のコマンドを始めたことは、利用者が結果を見た印として扱える。プロンプトでは消さないので、`cargo build` の後のプロンプトでは `done` が残る。
+- `OnCommandStart` は指示書に無い（**前提**）。指示書のとおりだと、`done` のレコードは置き換えか `clear` まで集約に出続け、その間は画面からの推定が止まる。同じタブで次に申告しないエージェント（cursor-agent など）を起動すると、その `blocked` が出ず、通知も出ない（F1.8 の「申告しないエージェントの判定が変わらない」に反する）。
+  - Rex の原文は、`done`・`error` のレコードを「置き換えか `clear` まで残る」とし、端末に任せるのは「いつ表示をやめるか」だけ（「The terminal decides when to stop showing them, for example when the user returns to the terminal and presses a key」）。libghostty-vt の説明も「利用者が見るまで残す」としている。そこで、レコードは消さずに「見た」印（`seen`）を付け、集約からだけ外す（tasks 1.1 で前提を直した。前は「消す」としていた）。シェルで次のコマンドを始めたことを、利用者が端末に戻ってキーを押した印として扱う。
+  - 見たレコードも、あふれの数に入り、子に `app` を継がせ、置き換え・`clear`・RIS・`Reset` で消える。置き換えた報告は新しいレコードなので、印は付いていない。プロンプトでは印を付けないので、`cargo build` の後のプロンプトでは `done` が出たまま残る。
 - あふれ: 更新ごとに増える通し番号を各レコードに持ち、最も小さいものを消す（時刻を使わないので、同じ時刻の更新でも順序が決まる）。集約の「同じ優先度なら新しいもの」も、この番号で比べる。
-- 集約 `Aggregate()` は指示書 F1.4 D3 のとおり。`app` の継承は、集約するときに、今あるレコードの祖先（`id` を `/` で切り詰めたもの、最後にルート）から探す（**前提**。報告を受けた時点の祖先を写しておく方式は採らない。親が後から来ても継げるように）。
+- 集約 `Aggregate()` は指示書 F1.4 D3 のとおりで、見たレコードを除いて選ぶ。`app` の継承は、集約するときに、今あるレコード（見たものも含む）の祖先（`id` を `/` で切り詰めたもの、最後にルート）から探す（**前提**。報告を受けた時点の祖先を写しておく方式は採らない。親が後から来ても継げるように）。
 - `title`・`msg` は、`Apply` の時点で見えない書式文字を除いた形で保存する（除く文字の集合は spec のとおり。**前提**: 指示書の「U+202A–202E、U+2066–2069 など」に、方向の印 U+200E・U+200F・U+061C、幅の無い文字 U+200B–U+200D・U+2060–U+2064・U+FEFF を足した）。除いた結果が空になっても、報告は捨てない。
 - `kind` と `progress` はレコードには入れたまま、集約の結果で状態に応じて出し分ける（`kind` は `blocked`、`progress` は `working`・`blocked` だけ）。
 
@@ -90,7 +93,9 @@
 
 ### D5. セッションと Manager（`internal/session/detect.go`、`manager.go`）
 
-- `observeEvent` に分岐を足す。`EventProgramStatus` → `Store.Apply`、`EventTerminalReset` → `Store.OnReset`、`EventPrompt` → `Store.OnPrompt`、`EventCmdEnd` → `Store.OnCommandEnd`、`EventCmdStart` → `Store.OnCommandStart`。どれも、その後に `Engine.OnProgramStatus(s.ID, store.Aggregate())` を呼ぶ。今の `OnPrompt`・`OnCommandEnd`・`OnCommandStart` の呼び出しは残す（先に `Store` を直してから、今の呼び出しをする）。
+- `observeEvent` に分岐を足す。`EventProgramStatus` → `Store.Apply`、`EventTerminalReset` → `Store.OnReset`、`EventPrompt` → `Store.OnPrompt`、`EventCmdEnd` → `Store.OnCommandEnd`、`EventCmdStart` → `Store.OnCommandStart`。どれも、その後に集約の結果を検出器に渡す。今の `OnPrompt`・`OnCommandEnd`・`OnCommandStart` の呼び出しは残す（先に `Store` を直してから、今の呼び出しをする）。
+  - `EventProgramStatus`・`EventTerminalReset` では `Engine.OnProgramStatus(s.ID, agg)`（入れ替えて、すぐに計算し直す）。
+  - シェルの印（`EventPrompt`・`EventCmdEnd`・`EventCmdStart`）では `Engine.SetProgramStatus(s.ID, agg)`（入れ替えるだけで計算し直さない）を呼び、続く今の呼び出しの計算で両方を一度に反映する（実装で足した。`OnProgramStatus` を先に呼ぶと、申告が消えた直後に、まだエージェントを特定したままの画面の判定で `idle` が一度送られ、`notify_on_idle` の通知が出得る。逆に今の呼び出しを先にすると、新しいコマンドの ID と古い `done` を組み合わせた状態が一度送られる）。申告が消えるときは、どちらの経路でも画面の評価をすぐに予約する。
 - シェルの終了（`handleExit`）では `Store.OnExit` を呼ぶ。直後に `dropDetector` で状態ごと消えるので、見た目は変わらない（**前提**: 残った `done` を終了したタブに出し続けることはしない）。
 - `ApplyStateConfig`: `state.enabled && state.program_status` が `false` になったら、すべてのセッションの `Store.Reset()` と `Engine.OnProgramStatus(id, nil)` を呼ぶ。
 - `Info` に `AgentStateMessage string`（`agent_state_message,omitempty`）と `AgentStateProgress *int`（`agent_state_progress,omitempty`）を足し、`enrich` で `Snapshot` から写す。
@@ -104,7 +109,7 @@
   - `error` 以外・`none` 以外 → `error`: `agent_error`、本文は `snap.Message`、無ければ `Error`
   - `working` → `idle` で、シグナルが `program`: 通知しない
   - `blocked` は今のまま（本文 `Waiting for input`。**前提**: 申告の `msg` は本文に使わない。pill のツールチップで見られる）
-- `agent_done`・`agent_error` は `state.enabled && state.program_status && state.notify_on_done` のときだけ送る。`source` は `program`（**前提**。今の値は `screen` と `hook`）。`title` は今と同じく `agentDisplayName(snap.AgentID)`（`terraform` や `program` はそのまま出る）。重複の排除は今の `allowAttention` を通すだけでよい。
+- `agent_done`・`agent_error` は `state.enabled && state.program_status && state.notify_on_done` のときだけ送る。`source` は `program`（**前提**。今の値は `screen` と `hook`）。申告による `blocked` の `agent_blocked` も、シグナルが `program` なので `source` を `program` にする（実装で合わせた。アプリは `source` を使わない）。`title` は今と同じく `agentDisplayName(snap.AgentID)`（`terraform` や `program` はそのまま出る）。重複の排除は今の `allowAttention` を通すだけでよい。
 - `capabilities.go`: C1 の一覧に、`program_status` と条件 `state.enabled && state.program_status` を 1 行足す（**前提**: 指示書は条件に触れていないが、C1 の spec が「設定で有効な間だけ出す」と定めている）。
 - `hello` の送り直し（**前提**。C1 は後の change に任せている）: `api.go` の `PATCH /api/config` で、`Patch` の前後で `caps` を比べ、変わっていれば、接続中のすべてのクライアントに `hello` を送る。アプリの側は、C1 の要件で、`hello` が来るたびに置き換える。古いアプリは未知のフレームとして捨てる。
 
@@ -140,12 +145,30 @@
 
 - [Claude Code が Rex 以外の端末では報告しない] → tasks の 1 で先に確かめる。報告が来なくても、プローブと今後のプログラムのために実装は残し、優先度だけ下げる。
 - [シェル統合が無効なタブ（◌）では、プロンプトの印が来ないので `working`・`blocked` が消えない] → `clear`・RIS・シェルの終了では消える。プログラムが終わるときに `clear` を送るかは、事前確認でログを見て確かめ、送らない場合は README の既知の制約に書く。
-- [申告がある間は画面の判定を使わないので、申告が古いまま止まると誤った状態が出続ける] → 指示書の方針（申告を優先）どおり。プロンプト・次のコマンド・RIS で消えるので、エージェントを終えれば戻る。
+- [申告がある間は画面の判定を使わないので、申告が古いまま止まると誤った状態が出続ける] → 指示書の方針（申告を優先）どおり。プロンプト・次のコマンド・RIS で消えるか集約から外れるので、エージェントを終えれば戻る。
 - [進み具合を細かく送るプログラムで `agent_state` フレームが増える] → 同じ内容の繰り返しは送らない（D4）。プローブと Claude Code で量を見て、問題があれば別の change で間引く。
-- [検証規則の読み違い（組だけ捨てるか、報告ごと捨てるか）] → 規則ごとの表駆動テストにする（D1）。実装の前に Rex の原文（Rev 0.4）と libghostty-vt のヘッダーの説明を読み直し、本 design の**前提**（空白はスペースとタブ、長さは終端まで、base64 はパディング付きの標準形、空の `id=` は文法違反、応答の終端は `ESC \`）と食い違えば、spec を直してから実装する。
-- [`app` がマニフェストの ID と同じ値（例 `claude`）だと、`identity` が空のときに復元（restore）がそのエージェントのタブとして記録する] → `app` を使うのは申告がある間だけで、次のコマンドかプロンプトで消える。マニフェストに無い値（`terraform`、`program`）は、復元で「再開のコマンドが無い」として飛ばされる。
+- [検証規則の読み違い（組だけ捨てるか、報告ごと捨てるか）] → 規則ごとの表駆動テストにする（D1）。tasks 1.1 で Rex の原文（Rev 0.4、2026-10-10）と libghostty-vt のヘッダーの説明を読み直した結果は、下の「原文との突き合わせ」のとおり。
+- [`app` がマニフェストの ID と同じ値（例 `claude`）だと、`identity` が空のときに復元（restore）がそのエージェントのタブとして記録する] → `app` を使うのは申告がある間だけで、次のコマンドかプロンプトで集約から外れる。マニフェストに無い値（`terraform`、`program`）は、復元で「再開のコマンドが無い」として飛ばされる。
 - [`ESC c` を OSC の外で検出するので、DCS・APC の中の `ESC c` を RIS と取り違える] → それらの中の `ESC` は終端の `ESC \` にしか使われないので、実害は無い想定。テストで DCS の終端の直後を確かめる。
 - [MODIFIED で全文を写した「Agent state pill」「Notification content」を、ほかの change も変える] → archive の直前に、最新の main の spec に合わせて delta を当て直す（proposal の Impact）。
+- [`app` に `claude` などを入れて、別のエージェントのふりをした通知を出せる] → libghostty-vt の説明は「どの端末から来た文か分かるようにする」よう求めている。通知はタブ（セッション）に結び付いて出て、選ぶとそのタブに移るので、ほかのタブのふりはできない。title の名前を変えるだけなので、この change では手当てしない。
+
+### 原文との突き合わせ（tasks 1.1）
+
+Rex Program Status Protocol Rev 0.4（2026-10-10）と `terminal.h`（`GhosttyTerminalProgramStatus`、`GhosttyTerminalProgramStatusFn`、`GHOSTTY_TERMINAL_OPT_PROGRAM_STATUS`）を読み直した結果。
+
+| 前提 | 原文 | 結果 |
+|---|---|---|
+| 長さは `ESC ]` から終端まで | 上限の表は「Whole sequence, OSC through ST」 | 一致 |
+| 空の `id=` は文法違反 | segment は `{1,32}`。文法に合わない `id` の報告は無視する | 一致 |
+| 応答の終端は `ESC \` | 応答は `... ST` とだけ書き、終端を問い合わせと合わせることを求めていない | 一致 |
+| 空白はスペースとタブを、どこにあっても除く | 「Whitespace around keys and values is removed」。値の内側の空白は値に使えない文字になる | **食い違い** → キーと値の前後だけを除くよう spec と D1 を直した（空白の文字はスペースとタブのまま。原文は定めていない） |
+| base64 はパディング付きの標準形 | 「Padding is optional」 | **食い違い** → パディングを任意にした |
+| `app` は値の文字なら受け付ける | 「A value outside the character set is treated as absent」（文字の集合は `id` の segment と同じ） | **抜け** → 空か集合の外なら無いものとする規則を足した。長さの超過は上限の一般則（報告ごと捨てる）のまま |
+| `done`・`error` は次のコマンドで消す | 置き換えか `clear` まで残る。端末に任せるのは表示をやめる時期だけ。ヘッダーも「利用者が見るまで残す」 | **食い違い** → 消さずに「見た」印を付け、集約から外すよう D3 と spec を直した |
+| `progress` は 0〜100 の整数 | 「integer 0 to 100」「Anything else is treated as absent」。符号・小数点は定めていない | 一致（10 進の数字だけを受け付けると D1 に書いた） |
+
+あわせて、spec の「Broken base64」の例 `msg=@@@` は、`@` が値に使えない文字なので組だけが捨てられ、`done` のレコードができる（base64 の失敗にならない）。例を `msg=A` に替え、`@@@` は「組だけ捨てる」例として残した。
 
 ## Migration Plan
 
@@ -156,3 +179,9 @@
 ## Open Questions
 
 - Claude Code（2.1.326 以降）が Tabghostty で報告を送るか、送るなら `app` に何を入れ、終わるときに `clear` を送るか。tasks の 1 で確かめる。結果は、作業の優先度と README の書き方に効くが、spec と設計は変えない。
+  - **結果（2026-12-09、Claude Code 2.1.340、tasks 1.3）**: 送る。デーモンを起動し直すと利用者のタブがすべて切れるので、デーモンの代わりに、PTY をつないだ試験用のスクリプトで端末のふりをし、デーモンと同じバイト列（`osc.ProgramStatusReply`）で問い合わせに答えて、出力の中の OSC 7501 を記録した（`TERM=xterm-256color`、`TERM_PROGRAM` などの端末の印は外した）。デーモンを通した確認は tasks 9.2・9.3 で行う。
+    - 起動直後に問い合わせ（終端は `ESC \`）を送り、続けて `CSI c` を送る。応答が届くと `state=idle:app=claude-code` を報告する。
+    - 1 ターンで `state=working:app=claude-code` → `state=done:app=claude-code`。`msg`・`title`・`id`・`kind`・`progress` は無かった（許可の要らない短いターン）。ターンの後は `done` のままで、`idle` には戻さない。
+    - `/exit` で `state=clear`（`id` 無し）を 2 回送ってから終わる。
+    - 問い合わせに答えないと、報告を 1 つも送らない（Rex を環境変数などで見分けているのではなく、応答で判断している）。そのため、D2 の「`CSI c` への応答より先に答える」順序が効く。
+    - `app` は `claude-code` で、マニフェストの ID（`claude`）とは違う。マニフェストで特定できるので `AgentID` は `claude` のまま。特定できないとき（ラッパーのスクリプトから起動したなど）は `claude-code` になり、表示名もそのまま `claude-code` になる。

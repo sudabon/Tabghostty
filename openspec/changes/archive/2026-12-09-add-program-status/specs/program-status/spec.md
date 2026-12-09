@@ -10,7 +10,7 @@ Defines how the daemon receives Program Status reports (OSC 7501) that a program
 
 The daemon SHALL treat an OSC sequence in a session's output whose payload starts with `7501;` as a program status report, whether it ends with `BEL` or `ESC \`, except that a payload of exactly `7501;?` is a support query. The daemon SHALL only read the sequence: the session's output SHALL still reach the ring buffer and the clients unchanged.
 
-The text after `7501;` is a list of pairs separated by `:`. Before reading the pairs, the daemon SHALL remove every space and tab. Each pair is `key=value`, split at the first `=`. The daemon SHALL drop only that pair, and still use the rest of the report, when the pair:
+The text after `7501;` is a list of pairs separated by `:`. Each pair is `key=value`, split at the first `=`. The daemon SHALL remove spaces and tabs at the start and end of each key and each value; a space or tab anywhere else stays, and so makes the pair malformed. The daemon SHALL drop only that pair, and still use the rest of the report, when the pair:
 
 - has no `=`,
 - has an empty key or a key containing anything other than `a`–`z`, or
@@ -43,6 +43,11 @@ A pair whose key is not `state`, `kind`, `progress`, `app`, `title`, `msg`, or `
 - **WHEN** a session prints `ESC ] 7501 ; state = working : progress = 40 ESC \`
 - **THEN** the root record's state is `working` and its progress is 40
 
+#### Scenario: Whitespace inside a value
+
+- **WHEN** a session prints `ESC ] 7501 ; state=work ing ESC \`
+- **THEN** no record is created or changed, because the space makes the `state` pair malformed and dropping it leaves no `state`
+
 #### Scenario: Output is not altered
 
 - **WHEN** a session prints a program status report
@@ -54,12 +59,13 @@ After reading the pairs, the daemon SHALL ignore the whole report, leaving every
 
 - No `state` pair remains, or its value is not `idle`, `working`, `done`, `blocked`, `error`, or `clear`.
 - An `id` pair is present and its value is not one or more segments joined by `/`, where each segment is 1–32 characters from `A`–`Z`, `a`–`z`, `0`–`9`, `_`, `.`, `+`, and `-`. Such a report SHALL NOT be applied to the root record instead.
-- A `title` or `msg` value is not valid standard base64, does not decode to valid UTF-8, or decodes to text containing a control character (U+0000–U+001F, U+007F, or U+0080–U+009F).
+- A `title` or `msg` value is not valid standard base64 (the alphabet `A`–`Z`, `a`–`z`, `0`–`9`, `+`, `/`; the trailing `=` padding is optional), does not decode to valid UTF-8, or decodes to text containing a control character (U+0000–U+001F, U+007F, or U+0080–U+009F).
 
 The daemon SHALL keep the rest of the report and treat only that key as absent when:
 
-- the `kind` value is not `permission`, `question`, or `auth`, or
-- the `progress` value is not a whole number from 0 to 100.
+- the `kind` value is not `permission`, `question`, or `auth`,
+- the `progress` value is not written with decimal digits only, or is not from 0 to 100 (so `+50`, `-5`, and `50.5` are absent), or
+- the `app` value is empty or contains a character other than `A`–`Z`, `a`–`z`, `0`–`9`, `_`, `.`, `+`, and `-`.
 
 `kind` SHALL take effect only when the state is `blocked`, and `progress` only when the state is `working` or `blocked`. An absent `id` SHALL mean the root record.
 
@@ -98,10 +104,25 @@ The daemon SHALL keep the rest of the report and treat only that key as absent w
 - **WHEN** a session that has a root record `working` prints `ESC ] 7501 ; state=error:id=a//b ESC \`
 - **THEN** the root record is still `working` and no record `a//b` exists
 
+#### Scenario: App outside its character set
+
+- **WHEN** a session prints `ESC ] 7501 ; state=working:app=a/b ESC \`
+- **THEN** the root record is `working` with no app
+
+#### Scenario: Unpadded base64
+
+- **WHEN** a session prints `ESC ] 7501 ; state=done:msg=QnVpbHQ ESC \` (`Built` without its `=` padding)
+- **THEN** the root record is `done` with message `Built`
+
 #### Scenario: Broken base64
 
-- **WHEN** a session prints `ESC ] 7501 ; state=done:msg=@@@ ESC \`, or a `msg` that is not valid base64
+- **WHEN** a session prints `ESC ] 7501 ; state=done:msg=A ESC \`, whose single base64 character cannot be decoded with or without padding
 - **THEN** no record is created or changed
+
+#### Scenario: Characters outside the value set are not a base64 failure
+
+- **WHEN** a session prints `ESC ] 7501 ; state=done:msg=@@@ ESC \`
+- **THEN** only the `msg` pair is dropped, and the root record is `done` with no message
 
 #### Scenario: Control character in decoded text
 
@@ -206,7 +227,9 @@ The daemon SHALL keep, for each session, at most one record per `id`; a report w
 
 ### Requirement: Program status record lifetimes
 
-When the shell in a session starts a new prompt (OSC 133 `A`), finishes a command (OSC 133 `D`), or exits, the daemon SHALL remove that session's `working`, `blocked`, and `idle` records and SHALL keep its `done` and `error` records. When the shell starts a new command (OSC 133 `C` or Tabghostty's command report), the daemon SHALL remove that session's `done` and `error` records. A full reset (RIS, `ESC c` outside any OSC sequence) SHALL remove every record of the session. Otherwise a `done` or `error` record SHALL remain until it is replaced or cleared.
+When the shell in a session starts a new prompt (OSC 133 `A`), finishes a command (OSC 133 `D`), or exits, the daemon SHALL remove that session's `working`, `blocked`, and `idle` records and SHALL keep its `done` and `error` records. A full reset (RIS, `ESC c` outside any OSC sequence) SHALL remove every record of the session. Otherwise a `done` or `error` record SHALL remain until it is replaced or cleared.
+
+When the shell starts a new command (OSC 133 `C` or Tabghostty's command report), the daemon SHALL mark that session's `done` and `error` records as seen, because the user has returned to the terminal. A seen record SHALL NOT be used for the session's status (「Session program status aggregate」), but SHALL stay a record: it still counts toward the record limit, still passes its `app` to its descendants, and is removed only as any other `done` or `error` record is. A report that replaces a seen record SHALL make a record that is not seen.
 
 #### Scenario: Prompt removes working
 
@@ -216,12 +239,17 @@ When the shell in a session starts a new prompt (OSC 133 `A`), finishes a comman
 #### Scenario: Done survives the prompt
 
 - **WHEN** `cargo` reports `state=done`, exits, and the shell finishes the command with OSC 133 `D` and prints its prompt with OSC 133 `A`
-- **THEN** the `done` record remains
+- **THEN** the `done` record remains, and the session's status is `done`
 
-#### Scenario: Next command removes done
+#### Scenario: Next command hides done
 
 - **WHEN** a session has a `done` record and the user runs `ls`, so the shell sends OSC 133 `C`
-- **THEN** the session has no records
+- **THEN** the `done` record remains as a seen record, and the session has no program status
+
+#### Scenario: Seen record replaced
+
+- **WHEN** a session has a seen `done` root record and the program reports `state=done` again
+- **THEN** the session's status is `done`
 
 #### Scenario: Full reset
 
@@ -241,11 +269,13 @@ The daemon SHALL keep at most 256 records per session. When a report would add a
 
 The daemon SHALL reduce a session's records to one status for the tab:
 
-1. If the root record exists, use it.
-2. Otherwise use the record whose state has the highest priority, in the order `blocked`, `error`, `working`, `done`, `idle`; among records with the same state, use the one updated most recently.
-3. If the session has no records, the session has no program status.
+Only records that are not seen (「Program status record lifetimes」) take part:
 
-The status SHALL carry the chosen record's state, its `kind` when the state is `blocked`, its progress when the state is `working` or `blocked`, its decoded `msg` as the message, and its `app`. When the chosen record has no `app`, the status SHALL use the `app` of its nearest ancestor record that has one, where the root record is an ancestor of every record.
+1. If the root record exists and is not seen, use it.
+2. Otherwise use the record whose state has the highest priority, in the order `blocked`, `error`, `working`, `done`, `idle`; among records with the same state, use the one updated most recently.
+3. If the session has no records that are not seen, the session has no program status.
+
+The status SHALL carry the chosen record's state, its `kind` when the state is `blocked`, its progress when the state is `working` or `blocked`, its decoded `msg` as the message, and its `app`. When the chosen record has no `app`, the status SHALL use the `app` of its nearest ancestor record that has one, seen or not, where the root record is an ancestor of every record.
 
 #### Scenario: Root record wins
 

@@ -3,8 +3,10 @@ import AppKit
 /// エージェントの状態 pill（spec: tab-sidebar「Agent state pill」。webtabinal `AgentStatePill.tsx` と `index.css`）。
 ///
 /// - idle: muted、working: accent と回る印、blocked: danger。
+/// - done: accent（回る印なし）、error: danger（add-program-status）。
 /// - 回る印は「視差効果を減らす」が有効なら止める。
-/// - アクセシビリティのラベルは「Claude Code blocked」のように、エージェントと状態を言う。
+/// - アクセシビリティのラベルは「Claude Code blocked」のように、エージェントと pill の文字を言う。
+/// - ツールチップは申告の説明（`agent_state_message`）、無ければラベル。
 @MainActor
 final class AgentStatePillView: NSView {
     var palette: ChromePalette {
@@ -95,13 +97,15 @@ final class AgentStatePillView: NSView {
     var showsSpinner: Bool { !spinner.isHidden }
     /// pill の文字（テスト用）。
     var text: String { label.stringValue }
+    /// pill の文字の色（テスト用）。
+    var textColor: NSColor? { label.textColor }
 
     private func update() {
         isHidden = model == nil
         label.stringValue = model?.text ?? ""
         spinner.isHidden = model?.showsSpinner != true
         setAccessibilityLabel(model?.accessibilityLabel)
-        toolTip = model?.accessibilityLabel
+        toolTip = model?.toolTip
         applyColors()
         updateSpinnerAnimation()
         invalidateIntrinsicContentSize()
@@ -114,11 +118,11 @@ final class AgentStatePillView: NSView {
             label.textColor = palette.muted.nsColor
             layer?.backgroundColor = palette.muted.withAlpha(0.18).cgColor
             layer?.borderWidth = 0
-        case .working:
+        case .working, .done:
             label.textColor = palette.accent.nsColor
             layer?.backgroundColor = palette.accent.withAlpha(0.16).cgColor
             layer?.borderWidth = 0
-        case .blocked:
+        case .blocked, .error:
             label.textColor = palette.dangerText.nsColor
             layer?.backgroundColor = palette.dangerBackground.cgColor
             layer?.borderColor = palette.danger.cgColor

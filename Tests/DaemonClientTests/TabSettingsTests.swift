@@ -130,3 +130,24 @@ import Testing
         #expect(ConfigKey.changes(from: ClientSettings(), to: settings) == patch.keys)
     }
 }
+
+/// `state.notify_on_done` の読み書き（add-program-status tasks 7.4）。
+@Suite struct NotifyOnDoneSettingTests {
+    @Test func readDefaultsToTrueAndKeepsAnExplicitFalse() {
+        #expect(!ClientSettings(json: ["state": ["notify_on_done": false]]).state.notifyOnDone)
+        #expect(ClientSettings(json: ["state": [:] as [String: Any]]).state.notifyOnDone)
+        #expect(ClientSettings(json: [:]).state.notifyOnDone)
+    }
+
+    @Test func patchEncodesAndTracksTheKey() throws {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys]
+        let data = try encoder.encode(ConfigPatch(state: .init(notifyOnDone: false)))
+        #expect(String(decoding: data, as: UTF8.self) == #"{"state":{"notify_on_done":false}}"#)
+        let patch = ConfigPatch(state: .init(notifyOnDone: true))
+        #expect(patch.keys == [.stateNotifyOnDone])
+        var settings = ClientSettings(json: ["state": ["notify_on_done": false]])
+        patch.apply(to: &settings)
+        #expect(settings.state.notifyOnDone)
+    }
+}

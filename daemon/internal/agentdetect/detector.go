@@ -4,6 +4,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/sudabon/webtabinal/internal/programstatus"
 	"github.com/sudabon/webtabinal/internal/vtscreen"
 )
 
@@ -39,6 +40,13 @@ type Detector struct {
 	lastSnap        vtscreen.Snapshot
 	hasScreen       bool
 	screenForcedOff bool
+	// program is the session's program status (OSC 7501); while it is set
+	// it decides the state instead of screen inference. Tabghostty:
+	// add-program-status.
+	program *programstatus.Aggregate
+	// applied is the program status the current state was computed from,
+	// so a recomputation can tell what subscribers last saw.
+	applied *programstatus.Aggregate
 }
 
 func newDetector(e *Engine, sessionID string, screen ScreenProvider, inspector Inspector) *Detector {
@@ -70,14 +78,35 @@ func (d *Detector) Snapshot() (Snapshot, bool) {
 }
 
 func (d *Detector) snapshotLocked() Snapshot {
-	return Snapshot{
+	snap := Snapshot{
 		SessionID: d.sessionID,
-		AgentID:   d.identity,
+		AgentID:   d.agentIDLocked(),
 		State:     d.state,
 		Since:     d.since,
 		Signal:    d.signal,
 		Detail:    d.detail,
 	}
+	if d.applied != nil {
+		snap.Message = d.applied.Message
+		if d.applied.Progress != nil {
+			p := *d.applied.Progress
+			snap.Progress = &p
+		}
+	}
+	return snap
+}
+
+// agentIDLocked is the manifest identity, or while a program status is in
+// effect its app, or "program". identity itself is never rewritten, so the
+// manifest match and its provisional flag stay intact.
+func (d *Detector) agentIDLocked() string {
+	if d.identity != "" || d.applied == nil {
+		return d.identity
+	}
+	if d.applied.App != "" {
+		return d.applied.App
+	}
+	return "program"
 }
 
 // Close cancels timers and drops state. Callbacks from this generation are ignored.
@@ -111,14 +140,16 @@ func (d *Detector) Disable() {
 	d.cancelDebounce = nil
 	quiet := d.cancelQuiet
 	d.cancelQuiet = nil
-	prevID, prevState, prevSince := d.identity, d.state, d.since
+	prev := d.observedLocked()
 	d.identity = ""
 	d.state = StateNone
 	d.signal = SignalNone
 	d.detail = ""
 	d.pendingOSC = 0
+	d.program = nil
+	d.applied = nil
 	now := d.engine.clock.Now()
-	changed, snap := d.finishLocked(now, prevID, prevState, prevSince)
+	changed, snap := d.finishLocked(now, prev)
 	gen := d.gen
 	d.finish(changed, snap, gen)
 	if cancel != nil {
@@ -249,6 +280,46 @@ func (d *Detector) OnCommandStart(command string) {
 
 func (d *Detector) OnCommandEnd() {
 	d.clearIfAgentGone(true)
+}
+
+// OnProgramStatus replaces the session's program status and applies it at
+// once, without waiting for the debounce. A nil status hands the state back
+// to screen inference, which is re-run straight away. Tabghostty:
+// add-program-status.
+func (d *Detector) OnProgramStatus(agg *programstatus.Aggregate) {
+	d.mu.Lock()
+	if !d.setProgramLocked(agg) || !d.engine.isEnabled() {
+		d.mu.Unlock()
+		return
+	}
+	now := d.engine.clock.Now()
+	gen := d.gen
+	changed, snap := d.recomputeLocked(now)
+	d.finish(changed, snap, gen)
+}
+
+// SetProgramStatus replaces the session's program status for the next
+// recomputation, which the caller triggers.
+func (d *Detector) SetProgramStatus(agg *programstatus.Aggregate) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.setProgramLocked(agg)
+}
+
+// setProgramLocked stores agg and reports whether it differs. When the
+// status goes away while detection is on, screen evaluation is scheduled at
+// once so inference resumes without waiting for new output.
+func (d *Detector) setProgramLocked(agg *programstatus.Aggregate) bool {
+	if d.closed || d.program.Equal(agg) {
+		return false
+	}
+	d.program = agg
+	if agg == nil && d.engine.isEnabled() {
+		gen := d.gen
+		d.rescheduleLocked(0, gen)
+		d.rescheduleQuietLocked(d.engine.clock.Now(), gen)
+	}
+	return true
 }
 
 func (d *Detector) OnPrompt() {

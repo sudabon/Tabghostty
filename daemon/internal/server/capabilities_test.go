@@ -75,7 +75,7 @@ func readTextJSONFrame(t *testing.T, conn *websocket.Conn) ([]byte, map[string]a
 }
 
 func TestCapabilitiesHelloIsFirstFrame(t *testing.T) {
-	httpSrv, store, mgr, _ := newCapabilitiesTestServer(t)
+	httpSrv, store, mgr, hub := newCapabilitiesTestServer(t)
 	sess, err := mgr.Create(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
@@ -91,8 +91,10 @@ func TestCapabilitiesHelloIsFirstFrame(t *testing.T) {
 	if !ok {
 		t.Fatalf("hello caps = %#v (%s), want JSON array", hello["caps"], rawHello)
 	}
-	if len(caps) != 0 {
-		t.Fatalf("hello caps = %#v, want empty array", caps)
+	// Tabghostty: add-program-status made the default list non-empty; the
+	// hello frame carries whatever the running configuration supports.
+	if want := anySlice(hub.capabilities()); !reflect.DeepEqual(caps, want) {
+		t.Fatalf("hello caps = %#v, want %#v", caps, want)
 	}
 
 	rawSessions, sessions := readTextJSONFrame(t, conn)
@@ -160,7 +162,7 @@ func TestCapabilitiesHelloPrecedesDeferredBroadcast(t *testing.T) {
 }
 
 func TestCapabilitiesRESTEndpoint(t *testing.T) {
-	httpSrv, store, _, _ := newCapabilitiesTestServer(t)
+	httpSrv, store, _, hub := newCapabilitiesTestServer(t)
 
 	// Unauthenticated request returns 401 with X-Tabghostty-Daemon: 1, matching other /api routes.
 	unauthResp, err := http.Get(httpSrv.URL + "/api/capabilities")
@@ -175,7 +177,7 @@ func TestCapabilitiesRESTEndpoint(t *testing.T) {
 		t.Fatalf("%s = %q, want %q", daemonHeaderName, got, daemonHeaderValue)
 	}
 
-	// Authenticated request returns 200 application/json {"caps":[]}.
+	// Authenticated request returns 200 application/json {"caps":[...]}.
 	req, err := http.NewRequest(http.MethodGet, httpSrv.URL+"/api/capabilities", nil)
 	if err != nil {
 		t.Fatal(err)
@@ -204,8 +206,8 @@ func TestCapabilitiesRESTEndpoint(t *testing.T) {
 	if !ok {
 		t.Fatalf("REST caps = %#v (%s), want JSON array (not null)", restPayload["caps"], body)
 	}
-	if len(restCaps) != 0 {
-		t.Fatalf("REST caps = %#v, want empty array", restCaps)
+	if want := anySlice(hub.capabilities()); !reflect.DeepEqual(restCaps, want) {
+		t.Fatalf("REST caps = %#v, want %#v", restCaps, want)
 	}
 
 	// REST caps matches the hello frame from a WebSocket connection opened at the same moment.
@@ -264,3 +266,11 @@ func TestCapabilitiesListFormat(t *testing.T) {
 	}
 }
 
+// anySlice converts capability values to the shape json.Unmarshal produces.
+func anySlice(values []string) []any {
+	out := make([]any, 0, len(values))
+	for _, v := range values {
+		out = append(out, v)
+	}
+	return out
+}

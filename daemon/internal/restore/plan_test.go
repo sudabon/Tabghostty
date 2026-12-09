@@ -220,6 +220,33 @@ func TestBuildPlanCapCountsOnlyRestoredEntries(t *testing.T) {
 	}
 }
 
+// A kind this daemon has no restore rule for is skipped with its kind named,
+// and it must not take a slot from the agent entries after it.
+func TestBuildPlanSkipsAnUnrestorableKind(t *testing.T) {
+	cfg := restoreCfg()
+	cfg.MaxSessions = 1
+	pane := entry(0, "/p", "claude")
+	pane.Kind = "pane"
+	agent := entry(1, "/a", "claude")
+	agent.Kind = KindAgent
+	snap := Snapshot{Sessions: []Entry{pane, agent}}
+
+	plan := BuildPlan(snap, cfg, planOpts())
+
+	if len(plan.Items) != 1 || plan.Items[0].Cwd != "/a" {
+		t.Fatalf("items = %+v, want only the claude tab at /a", plan.Items)
+	}
+	if plan.Items[0].Input() != "claude --continue\n" {
+		t.Fatalf("input = %q, want the claude tab to run", plan.Items[0].Input())
+	}
+	if len(plan.Skips) != 1 || plan.Skips[0].Entry.Cwd != "/p" {
+		t.Fatalf("skips = %+v, want only the pane entry", plan.Skips)
+	}
+	if !strings.Contains(plan.Skips[0].Reason, `kind "pane"`) {
+		t.Fatalf("reason = %q, want it to name the kind", plan.Skips[0].Reason)
+	}
+}
+
 func TestBuildPlanStagesDuplicateAgentAndDirectory(t *testing.T) {
 	snap := Snapshot{Sessions: []Entry{
 		entry(0, "/Users/me/proj", "claude"),

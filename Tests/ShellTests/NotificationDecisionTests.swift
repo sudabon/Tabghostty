@@ -381,3 +381,86 @@ import Testing
         #expect(reports == 1)
     }
 }
+
+/// spec: notifications「Notification content」の、申告による完了・失敗の文面（add-program-status tasks 7.3）。
+@MainActor
+@Suite(.serialized) struct ProgramStatusNotificationTests {
+    typealias D = NotificationDecision
+
+    private func evaluate(
+        _ session: SessionInfo,
+        title: String,
+        body: String,
+        kind: String?,
+        active: Bool = false,
+        focused: Bool = true,
+        config: NotificationSettings = NotificationSettings(commands: [])
+    ) -> D.Result {
+        D.evaluate(
+            event: .agentWaiting(sid: session.id, title: title, body: body, kind: kind),
+            session: session, isActive: active, windowFocused: focused, config: config
+        )
+    }
+
+    private func agent(_ command: String = "claude", muted: Bool = false) -> SessionInfo {
+        SessionInfo(id: "s", cwd: "/Users/me/app", command: command, state: "running", notificationsMuted: muted)
+    }
+
+    // Scenario: Reported completion
+    @Test func reportedCompletionTitleGetsACheckMark() {
+        let result = evaluate(agent(), title: "Claude Code", body: "Refactor finished", kind: "agent_done")
+        #expect(result.content == NotificationContent(title: "✓ Claude Code", body: "Refactor finished"))
+    }
+
+    // Scenario: Reported failure without a title
+    @Test func reportedFailureWithoutATitleUsesTheCommand() {
+        let result = evaluate(agent("./deploy.sh"), title: "", body: "Error", kind: "agent_error")
+        #expect(result.content == NotificationContent(title: "✗ ./deploy.sh", body: "Error"))
+    }
+
+    // Scenario: Unknown kind
+    @Test func unknownKindIsAPlainWaitNotification() {
+        let result = evaluate(agent(), title: "Tool", body: "Waiting", kind: "agent_paused")
+        #expect(result.content == NotificationContent(title: "Tool", body: "Waiting"))
+        #expect(evaluate(agent(), title: "Codex", body: "Waiting for input", kind: "agent_blocked").content
+            == NotificationContent(title: "Codex", body: "Waiting for input"))
+        #expect(evaluate(agent(), title: "Claude Code", body: "Turn complete", kind: nil).content
+            == NotificationContent(title: "Claude Code", body: "Turn complete"))
+    }
+
+    // kind は、通知を出すかの判定と未読の付け方を変えない。
+    @Test func kindDoesNotChangeTheDecision() {
+        let cases: [(active: Bool, focused: Bool, config: NotificationSettings, muted: Bool, command: String)] = [
+            (false, true, NotificationSettings(commands: []), false, "claude"),
+            (true, true, NotificationSettings(commands: []), false, "claude"),
+            (true, false, NotificationSettings(commands: []), false, "claude"),
+            (true, true, NotificationSettings(always: true, commands: []), false, "claude"),
+            (false, true, NotificationSettings(enabled: false, commands: []), false, "claude"),
+            (false, true, NotificationSettings(commands: ["codex"]), false, "claude"),
+            (false, true, NotificationSettings(commands: []), true, "claude"),
+            (false, true, NotificationSettings(minDurationMs: 60_000, commands: []), false, "claude"),
+        ]
+        for c in cases {
+            let session = agent(c.command, muted: c.muted)
+            let plain = evaluate(session, title: "Claude Code", body: "Done", kind: nil, active: c.active, focused: c.focused, config: c.config)
+            for kind in ["agent_done", "agent_error"] {
+                let reported = evaluate(session, title: "Claude Code", body: "Done", kind: kind, active: c.active, focused: c.focused, config: c.config)
+                #expect(reported.markUnread == plain.markUnread)
+                #expect((reported.content == nil) == (plain.content == nil))
+            }
+        }
+    }
+
+    // フレームから通知まで: kind が NotificationCoordinator まで届き、未読も今までどおり付く。
+    @Test func reportedDoneFrameIsShownWithTheMark() async throws {
+        let harness = try ShellHarness()
+        await harness.liveSessions([
+            SessionInfo(id: "a", cwd: "/Users/me/a", command: "claude", state: "idle", integrated: true),
+            SessionInfo(id: "b", cwd: "/Users/me/b", command: "claude", state: "running", integrated: true),
+        ])
+        harness.store.apply(harness.frame(#"{"t":"notify","sid":"b","title":"Claude Code","body":"Done","kind":"agent_done","source":"program"}"#))
+        #expect(await waitUntil { harness.notifier.shown.count == 1 })
+        #expect(harness.notifier.shown == [.init(sid: "b", title: "✓ Claude Code", body: "Done")])
+        #expect(harness.shell.unread.unreadIDs == ["b"])
+    }
+}

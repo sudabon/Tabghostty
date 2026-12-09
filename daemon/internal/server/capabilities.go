@@ -28,7 +28,29 @@ type capabilityEntry struct {
 // capabilityEntries declares every capability value this daemon can announce and
 // the condition under which the running build and configuration support it.
 // Empty in add-capabilities-handshake; later changes append entries here.
-var capabilityEntries = []capabilityEntry{}
+var capabilityEntries = []capabilityEntry{
+	// Tabghostty: add-program-status (program-status「Program status
+	// capability announcement」).
+	{value: "program_status", enabled: programStatusEnabled},
+}
+
+func programStatusEnabled(h *Hub) bool {
+	if h == nil || h.cfg == nil {
+		return false
+	}
+	st := h.cfg.Get().State
+	return st.Enabled && st.ProgramStatus
+}
+
+// broadcastHello sends the current capability values to every connected
+// client, for a configuration change that added or removed one. Tabghostty:
+// add-program-status.
+func (h *Hub) broadcastHello(caps []string) {
+	payload := map[string]any{"t": "hello", "caps": caps}
+	for _, c := range h.clientSnapshot() {
+		h.send(c, payload)
+	}
+}
 
 // capabilities returns the sorted, deduplicated capability values supported by
 // the running build and current configuration. The returned slice is always

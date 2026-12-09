@@ -52,7 +52,7 @@ The `agent_state` of a session SHALL be `done` or `error` only while its program
 
 ### Requirement: Screen inference resumes without program status
 
-When a session's program status goes away, because its last record is removed or program status is turned off, the daemon SHALL decide the session's agent state from screen inference again at once, as if the session had never reported. When no manifest identifies the session's agent at that moment, its `agent_state` SHALL become `none`.
+When a session's program status goes away, because its last record that is not seen is removed or seen, or program status is turned off, the daemon SHALL decide the session's agent state from screen inference again at once, as if the session had never reported. When no manifest identifies the session's agent at that moment, its `agent_state` SHALL become `none`.
 
 #### Scenario: Cleared while the agent runs
 

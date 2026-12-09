@@ -139,6 +139,26 @@ func TestEntriesKeepsOnlyRestorableAgentSessions(t *testing.T) {
 	}
 }
 
+// Every recorded entry names its kind, so a reader can tell an agent tab from
+// any other kind of tab from the file alone.
+func TestEntriesMarksRecordedTabsAsAgents(t *testing.T) {
+	observed := []Observed{
+		{Order: 0, Cwd: "/a", Agent: "claude"},
+		{Order: 1, Cwd: "/b", Agent: "codex"},
+	}
+
+	got := Entries(observed, nil, time.Now())
+
+	if len(got) != 2 {
+		t.Fatalf("entries = %+v, want 2", got)
+	}
+	for i, e := range got {
+		if e.Kind != KindAgent {
+			t.Fatalf("entry %d kind = %q, want %q", i, e.Kind, KindAgent)
+		}
+	}
+}
+
 func TestEntriesRespectsDisablingOverride(t *testing.T) {
 	observed := []Observed{{Cwd: "/a", Agent: "cursor-agent"}}
 

@@ -185,10 +185,12 @@ public final class SidebarViewController: NSViewController, NSTableViewDataSourc
 
     // MARK: - 表示内容
 
-    /// 一覧・アクティブセッション・未読を反映する。並びが同じなら、見えている行だけを書き換える。
-    public func update(sessions: [SessionInfo], activeID: String?, unread: Set<String>) {
+    /// 一覧・アクティブセッション・未読・見た done を反映する。並びが同じなら、見えている行だけを書き換える。
+    public func update(sessions: [SessionInfo], activeID: String?, unread: Set<String>, seenDone: Set<String> = []) {
         self.sessions = sessions
-        let next = sessions.map { TabRowModel(session: $0, isActive: $0.id == activeID, isUnread: unread.contains($0.id)) }
+        let next = sessions.map {
+            TabRowModel(session: $0, isActive: $0.id == activeID, isUnread: unread.contains($0.id), isDoneSeen: seenDone.contains($0.id))
+        }
         let sameOrder = next.map(\.id) == rows.map(\.id)
         rows = next
         guard isViewLoaded else { return }

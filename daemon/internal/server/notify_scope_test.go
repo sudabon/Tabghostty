@@ -22,6 +22,7 @@ type agentHub struct {
 	sess  *session.Session
 	store *config.Store
 	clock *agentdetect.ManualClock
+	eng   *agentdetect.Engine
 }
 
 func newAgentHub(t *testing.T, command string) *agentHub {
@@ -51,7 +52,7 @@ func newAgentHub(t *testing.T, command string) *agentHub {
 		lastAgent: map[string]agentdetect.State{},
 	}
 	drainClient(c)
-	return &agentHub{hub: h, conn: c, sess: live, store: store, clock: clock}
+	return &agentHub{hub: h, conn: c, sess: live, store: store, clock: clock, eng: eng}
 }
 
 func (a *agentHub) nextNotify(t *testing.T) map[string]any {

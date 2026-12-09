@@ -77,6 +77,18 @@ import Testing
         #expect(sink.inputFrames == [bytes("\u{1b}[?62;22c")])
     }
 
+    // add-program-status design D2: live の出力でアプリが答えるのは DA の問い合わせだけ。
+    // OSC 7501 の問い合わせにはデーモンが答えるので、二重に答えない。
+    @Test func programStatusQueryGetsNoReplyFromTheApp() async throws {
+        let sink = RecordingSink()
+        let controller = try makeController(sink)
+        await controller.attach()
+        await controller.receiveReplay([], done: true)
+        sink.removeAll()
+        await controller.receiveOutput(bytes("\u{1b}]7501;?\u{07}\u{1b}]7501;state=done\u{1b}\\\u{1b}[c"))
+        #expect(sink.inputFrames == [bytes("\u{1b}[?62;22c")])
+    }
+
     // Requirement: Effects handled by other components are ignored
     @Test func bellTitleAndNotificationsAreNotForwarded() async throws {
         let sink = RecordingSink()
