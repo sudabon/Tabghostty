@@ -130,3 +130,51 @@ TABGHOSTTY_BENCH=1 swift test -c release --filter PerformanceMeasurementTests 2>
 |---|---|
 | `footprint` の phys_footprint | |
 | Activity Monitor の「メモリ」 | |
+
+## デーモンの端末のメモリと Snapshot のエンコード（snapshot-attach）
+
+`openspec/changes/snapshot-attach`（design D8、tasks 9）。attach で Terminal Snapshot を送るため、デーモンの各セッションの端末に利用者と同じスクロールバック（`scrollback_lines`、既定 10,000 行）を持たせ、出力が 30 秒止まったら `ghostty_terminal_compress`（FULL）で圧縮するようにした。その費用を、[ADR 0001](adr/0001-snapshot-replay.md) の計測と同じ形（環境・手順・結果）で記録する。判断は [ADR 0002](adr/0002-snapshot-attach.md)。
+
+### 環境
+
+| 項目 | 値 |
+|---|---|
+| 機種 | MacBook Pro（Apple M5、メモリ 32 GB） |
+| macOS | 26.6.2 |
+| ビルド | Go 1.27.4（`-tags ghostty`、`-race` なし） |
+| libghostty-vt | 1.0.0（`scripts/libghostty.lock`）。Go のバインディングは `go.mitchellh.com/libghostty` `b13f277ddcb2` |
+| 計測日 | 2026-12-09 |
+
+### 手順
+
+`TABGHOSTTY_BENCH=1` を付けたときだけ実行するテスト（`daemon/internal/session/snapshot_bench_test.go`）で測った。
+
+```bash
+cd daemon
+# Makefile の DAEMON_GO_ENV（PKG_CONFIG、CGO_ENABLED、CGO_CFLAGS）を付けて実行する
+TABGHOSTTY_BENCH=1 go test -tags ghostty -count=1 -run TestSnapshotAttachMemoryBench -v ./internal/session/ | grep BENCH
+TABGHOSTTY_BENCH=1 TABGHOSTTY_BENCH_SCROLLBACK=0 go test -tags ghostty -count=1 -run TestSnapshotAttachMemoryBench -v ./internal/session/ | grep BENCH
+```
+
+- **セッション**: 本物のセッション（`/bin/sh` の PTY、リングバッファ 5 MiB、120 列 × 40 行）を 30 個作り、それぞれで ADR 0001 と同じ「エージェント風」の出力 5 MiB を `cat` した。
+- **スクロールバック**: 10,000 行（この change の既定）と、0 行（この change の前のデーモンと同じ）を、別々のプロセスで測った。
+- **圧縮**: テストでは圧縮までの時間を 20 秒にした（本番は 30 秒）。出力が終わった直後（圧縮の前）と、25 秒後（圧縮の後）に測った。
+- **メモリ**: テストのプロセスの増分（セッションを作る前との差）。`footprint(1)` の physical footprint（Activity Monitor の「メモリ」と同じ値）と RSS を、Go のヒープを OS に返して（`debug.FreeOSMemory`）から読んだ。libghostty の値は `GHOSTTY_TERMINAL_DATA_MEMORY_USAGE` の resident（両方の画面と Kitty の画像の合計）。
+- **エンコード**: 1 つのセッションに `BeginAttach`（Snapshot を求める）を 9 回行った中央値。`feedMu` を持っている時間に当たる。
+
+### 結果
+
+| 30 セッション × 5 MiB | プロセスの footprint の増分 | RSS の増分 | libghostty の端末（1 セッション） | エンコード（中央値） | Snapshot |
+|---|---|---|---|---|---|
+| スクロールバック 0 行（この change の前） | 189 MB | 347 MB | 11.7 MB（0.39 MB） | 0.07 ms | 0.11 MB |
+| スクロールバック 10,000 行、圧縮の前 | 514 MB | 868 MB | 293 MB（9.77 MB） | 3.3〜3.4 ms | 4.57 MB |
+| スクロールバック 10,000 行、圧縮の後 | 522 MB | 877 MB | 19.4 MB（0.65 MB） | 2.8〜4.2 ms | 4.57 MB |
+
+リングバッファは、どの行も 150 MB（5 MiB × 30）で、この change では変えていない。エンコードの時間は 2 回の実行の範囲。
+
+わかったこと:
+
+- **スクロールバックを持たせた費用**: 30 セッションで、プロセスの footprint が約 325 MB（1 セッションあたり約 10.8 MB）増えた。リングバッファ（150 MB）に加えて、その 2 倍強を持つことになる。ADR 0001 の見積もり（30 セッションで約 290 MB）とほぼ同じ。
+- **圧縮は libghostty の値だけを下げ、プロセスのメモリは下がらなかった。** libghostty の resident は 293 MB から 19.4 MB（ADR 0001 と同じ 9.77 MB → 0.65 MB）に下がったが、footprint と RSS は下がらなかった。別に、端末 10 個を圧縮する前後の `footprint` を分類ごとに見ると、libghostty のページの領域（`app-specific tag 1`、約 106 MB の dirty）は変わらず、reclaimable になったのは 160 KB ほどだった。この環境（macOS 26.6.2、Apple M5、libghostty-vt 1.0.0）では、圧縮したページの物理メモリが OS に返されていない。design の Risks のとおり、この値で問題になるなら、別の change（libghostty の圧縮の確認と報告、`scrollback_lines` の既定、裏のセッションの扱いなど）を起こす。
+- **エンコードの時間**: 10,000 行の端末で数 ms で、`feedMu` の中で行ってよい範囲（目安の数 ms）だった。圧縮の前後で大きな差は無い。事前の確認（ADR 0002 の 1.5、端末 1 つだけ）の 1.4〜1.7 ms より長いのは、30 セッションのプロセスで測ったため。
+- **Snapshot の大きさ**: エージェント風の 5 MiB で 4.57 MB（ADR 0001 と同じ）。1 MiB ずつ 5 つのメッセージで送る。

@@ -105,7 +105,7 @@ func TestFixtureReferenceScreens(t *testing.T) {
 // fixtureFinalScreen feeds a fixture's steps the way replayFixture does and returns
 // the final active screen at the fixture's geometry.
 func fixtureFinalScreen(fx agentfixtures.Fixture) ([]string, error) {
-	screen, err := vtscreen.Open(vtscreen.Options{Cols: fx.Meta.Columns, Rows: fx.Meta.Rows, Name: fx.Scenario})
+	screen, err := vtscreen.Open(vtscreen.Options{Cols: fx.Meta.Columns, Rows: fx.Meta.Rows, Name: fx.Scenario, ScrollbackLines: fixtureScrollbackLines})
 	if err != nil {
 		return nil, fmt.Errorf("%s: vt open: %w", fx.Dir, err)
 	}

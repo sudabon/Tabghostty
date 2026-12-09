@@ -28,11 +28,17 @@ func (e *fixtureReplayError) Error() string {
 	return fmt.Sprintf("%s step %s: got %s, want %s", e.Dir, e.Step, e.Got, e.Want)
 }
 
+// fixtureScrollbackLines is the daemon's default scrollback_lines. Fixtures are
+// replayed through a screen model that keeps it, as a session's does, so the
+// tests also show that the scrollback does not change detection.
+// Tabghostty: snapshot-attach design D1.
+const fixtureScrollbackLines = 10000
+
 func replayFixture(fx agentfixtures.Fixture, reg *Registry) ([]fixtureReplayResult, error) {
 	if reg == nil {
 		reg = Load(LoadOptions{DisableLocal: true})
 	}
-	screen, err := vtscreen.Open(vtscreen.Options{Cols: fx.Meta.Columns, Rows: fx.Meta.Rows, Name: fx.Scenario})
+	screen, err := vtscreen.Open(vtscreen.Options{Cols: fx.Meta.Columns, Rows: fx.Meta.Rows, Name: fx.Scenario, ScrollbackLines: fixtureScrollbackLines})
 	if err != nil {
 		return nil, fmt.Errorf("%s: vt open: %w", fx.Dir, err)
 	}

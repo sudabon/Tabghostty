@@ -116,6 +116,78 @@ public final class VTTerminal {
         }
     }
 
+    /// libghostty-vt の Terminal Snapshot（デーモンの端末を同じ版の libghostty-vt でエンコードしたもの）から端末を作る
+    /// （spec: terminal-engine「Terminal from snapshot」。snapshot-attach design D4）。
+    ///
+    /// 大きさは Snapshot の端末のまま。履歴は圧縮しながら復元する。作った後で、新しい端末と同じく callback・
+    /// スクロールバックの上限・Kitty Graphics・セルのピクセルサイズを設定する。既定の配色は呼び出し側が `setColors` で設定する
+    /// （プログラムが OSC で変えた色は残る）。復元しただけでは effect は出ない。
+    ///
+    /// - Throws: Snapshot として読めないバイト列なら `VTError`（端末は作らない）
+    public init(snapshot: [UInt8], maxScrollback: Int, cellWidthPx: Int = 0, cellHeightPx: Int = 0) throws {
+        precondition(maxScrollback >= 0, "maxScrollback must not be negative")
+        GhosttySystem.install()
+
+        let decoded = try Self.decodeSnapshot(snapshot)
+        var cols: UInt16 = 0
+        var rows: UInt16 = 0
+        guard ghostty_terminal_get(decoded, GHOSTTY_TERMINAL_DATA_COLS, &cols) == GHOSTTY_SUCCESS,
+              ghostty_terminal_get(decoded, GHOSTTY_TERMINAL_DATA_ROWS, &rows) == GHOSTTY_SUCCESS,
+              cols > 0, rows > 0 else {
+            ghostty_terminal_free(decoded)
+            throw VTError(function: "ghostty_terminal_get(COLS/ROWS)", code: GHOSTTY_INVALID_VALUE.rawValue)
+        }
+        handle = decoded
+        sizeReport = GhosttySizeReportSize(
+            rows: rows,
+            columns: cols,
+            cell_width: UInt32(max(0, cellWidthPx)),
+            cell_height: UInt32(max(0, cellHeightPx))
+        )
+        // ここから先で throw しても deinit が走り、ハンドルは解放される。
+
+        try installCallbacks()
+        try setMaxScrollback(lines: maxScrollback)
+        configureKittyGraphics()
+        // モードは復元されるので、同期出力の途中で取った Snapshot なら保留したまま（callback は呼ばれない）。
+        isRenderHeld = mode(ghostty_mode_new(2026, false)) // GHOSTTY_MODE_SYNCHRONIZED_OUTPUT
+        if cellWidthPx > 0 || cellHeightPx > 0 {
+            try resize(cols: Int(cols), rows: Int(rows), cellWidthPx: cellWidthPx, cellHeightPx: cellHeightPx)
+        }
+        pendingEffects.removeAll()
+    }
+
+    /// Snapshot を一度に最後まで復元する（`COMPRESS_HISTORY`、Kitty Graphics の保存領域はアプリの上限）。
+    private static func decodeSnapshot(_ snapshot: [UInt8]) throws -> GhosttyTerminal {
+        try snapshot.withUnsafeBufferPointer { buffer in
+            var decoder: GhosttySnapshotDecoder?
+            try check(
+                ghostty_snapshot_decoder_new_buf(nil, &decoder, buffer.baseAddress, buffer.count),
+                "ghostty_snapshot_decoder_new_buf"
+            )
+            guard let decoder else {
+                throw VTError(function: "ghostty_snapshot_decoder_new_buf", code: GHOSTTY_INVALID_VALUE.rawValue)
+            }
+            defer { ghostty_snapshot_decoder_free(decoder) }
+            var compress = true
+            try check(
+                ghostty_snapshot_decoder_set(decoder, GHOSTTY_SNAPSHOT_DECODER_OPT_COMPRESS_HISTORY, &compress),
+                "ghostty_snapshot_decoder_set(COMPRESS_HISTORY)"
+            )
+            var imageLimit = kittyImageStorageLimit
+            try check(
+                ghostty_snapshot_decoder_set(decoder, GHOSTTY_SNAPSHOT_DECODER_OPT_KITTY_IMAGE_STORAGE_LIMIT, &imageLimit),
+                "ghostty_snapshot_decoder_set(KITTY_IMAGE_STORAGE_LIMIT)"
+            )
+            var terminal: GhosttyTerminal?
+            try check(ghostty_snapshot_decoder_decode(decoder, &terminal), "ghostty_snapshot_decoder_decode")
+            guard let terminal else {
+                throw VTError(function: "ghostty_snapshot_decoder_decode", code: GHOSTTY_INVALID_VALUE.rawValue)
+            }
+            return terminal
+        }
+    }
+
     deinit {
         keyEncoder = nil
         mouseEncoder = nil

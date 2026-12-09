@@ -19,6 +19,13 @@ type Options struct {
 	Rows   int
 	Logger *log.Logger
 	Name   string
+	// ScrollbackLines is how many lines of scrollback the ghostty model keeps
+	// for terminal snapshots; zero keeps none. CompressAfter is how long the
+	// ghostty model waits after its last Feed before it compresses that
+	// scrollback; zero means 30 seconds. The default (charmbracelet) model
+	// ignores both. Tabghostty: snapshot-attach design D1.
+	ScrollbackLines int
+	CompressAfter   time.Duration
 }
 
 // New constructs a screen from the PTY's initial geometry.

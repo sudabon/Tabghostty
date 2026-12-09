@@ -62,6 +62,20 @@ type Session struct {
 	// far enough to be interactive rather than dying inside its startup files.
 	PromptSeen bool
 
+	// feedMu serializes, for each PTY chunk, recording it (Ring, screen
+	// model), detecting from it, and delivering it to clients (onOutput) with
+	// BeginAttach, so that every chunk lands either in an attach's initial
+	// content or in its live output, never both or neither. outputSeq numbers
+	// the chunks and is guarded by feedMu. Tabghostty: snapshot-attach design D2.
+	//
+	// Lock order: feedMu before mu, the screen model's lock, and the hub's
+	// client and hub locks. Never take feedMu while holding any of them.
+	// Nothing done under feedMu may wait for a client: onOutput only appends
+	// to bounded per-client buffers and queues, and disconnects a client whose
+	// queue is full.
+	feedMu    sync.Mutex
+	outputSeq uint64
+
 	mu         sync.Mutex
 	pty        *os.File
 	cmd        *exec.Cmd
@@ -208,6 +222,10 @@ type CreateOpts struct {
 	Logger          *log.Logger
 	Palette         osc.Palette
 	ScreenFactory   vtscreen.Factory
+	// ScrollbackLines is the scrollback the default screen model keeps for
+	// terminal snapshots (scrollback_lines when the session is created).
+	// Tabghostty: snapshot-attach design D1.
+	ScrollbackLines int
 	// ProgramStatusEnabled reports whether the session answers OSC 7501
 	// support queries and passes reports on; nil means always.
 	ProgramStatusEnabled func() bool
@@ -284,7 +302,7 @@ func Create(opts CreateOpts) (*Session, error) {
 		done:     make(chan struct{}),
 		readDone: make(chan struct{}),
 		palette:  opts.Palette,
-		screen:   openScreen(opts.ScreenFactory, int(opts.Cols), int(opts.Rows), opts.Logger, id),
+		screen:   openScreen(opts.ScreenFactory, int(opts.Cols), int(opts.Rows), opts.ScrollbackLines, opts.Logger, id),
 
 		programStatusEnabled: opts.ProgramStatusEnabled,
 		programs:             programstatus.NewStore(),
@@ -298,7 +316,7 @@ func Create(opts CreateOpts) (*Session, error) {
 	return s, nil
 }
 
-func openScreen(factory vtscreen.Factory, cols, rows int, logger *log.Logger, id string) vtscreen.Screen {
+func openScreen(factory vtscreen.Factory, cols, rows, scrollback int, logger *log.Logger, id string) vtscreen.Screen {
 	defer func() {
 		if rec := recover(); rec != nil && logger != nil {
 			logger.Printf("session %s screen model: panic: %v", id, rec)
@@ -306,7 +324,7 @@ func openScreen(factory vtscreen.Factory, cols, rows int, logger *log.Logger, id
 	}()
 	if factory == nil {
 		factory = func(c, r int) (vtscreen.Screen, error) {
-			return vtscreen.Open(vtscreen.Options{Cols: c, Rows: r, Logger: logger, Name: id})
+			return vtscreen.Open(vtscreen.Options{Cols: c, Rows: r, Logger: logger, Name: id, ScrollbackLines: scrollback})
 		}
 	}
 	scr, err := factory(cols, rows)
@@ -337,13 +355,11 @@ func (s *Session) readLoop() {
 		if n > 0 {
 			chunk := make([]byte, n)
 			copy(chunk, buf[:n])
-			s.Ring.Write(chunk)
+			// Events first and outside feedMu: answering a color or program
+			// status query writes to the PTY.
 			events := s.parser.Feed(chunk)
 			s.handleEvents(events)
-			s.feedScreen(chunk)
-			if s.onOutput != nil {
-				s.onOutput(s, chunk)
-			}
+			s.recordOutput(chunk)
 		}
 		if err != nil {
 			if !errors.Is(err, io.EOF) && s.logger != nil {
@@ -352,6 +368,77 @@ func (s *Session) readLoop() {
 			return
 		}
 	}
+}
+
+// recordOutput records one PTY chunk and delivers it, as one step that
+// BeginAttach cannot interleave with (snapshot-attach design D2).
+// Checked (tasks 4.3): onOutput's Engine.OnOutput (detector, agent-state subscribers) and Hub.broadcastOutput take only short locks and never wait on a channel or a client.
+func (s *Session) recordOutput(chunk []byte) {
+	s.feedMu.Lock()
+	defer s.feedMu.Unlock()
+	s.outputSeq++
+	s.Ring.Write(chunk)
+	s.feedScreen(chunk)
+	if s.onOutput != nil {
+		s.onOutput(s, chunk)
+	}
+}
+
+// AttachStart is the initial content of an attach: either the terminal
+// snapshot or the replay (the ring buffer's contents), and Seq, the number of
+// the last output chunk it reflects. Live output after the attach starts with
+// chunk Seq+1. Tabghostty: snapshot-attach design D2.
+type AttachStart struct {
+	Snapshot []byte
+	Replay   []byte
+	Seq      uint64
+}
+
+// BeginAttach captures an attach's initial content and calls mark, which
+// starts buffering the session's live output for the attaching client, as one
+// step that no output chunk can interleave with. With wantSnapshot it encodes
+// the screen model's terminal snapshot; when that is not possible it logs why
+// and returns the replay instead. The caller sends the content after
+// BeginAttach returns, so waiting for room in its send queue never holds back
+// the session's output. mark must not take feedMu or wait for a client.
+func (s *Session) BeginAttach(wantSnapshot bool, mark func()) AttachStart {
+	s.feedMu.Lock()
+	defer s.feedMu.Unlock()
+	var start AttachStart
+	if wantSnapshot {
+		snap, err := s.encodeTerminalSnapshot()
+		if err != nil {
+			if s.logger != nil {
+				s.logger.Printf("session %s terminal snapshot: %v; attaching with the replay", s.ID, err)
+			}
+		} else {
+			start.Snapshot = snap
+		}
+	}
+	if start.Snapshot == nil {
+		start.Replay = s.Ring.Bytes()
+	}
+	if mark != nil {
+		mark()
+	}
+	start.Seq = s.outputSeq
+	return start
+}
+
+// encodeTerminalSnapshot encodes the screen model's terminal snapshot. feedMu
+// must be held, so the snapshot reflects exactly the chunks counted so far.
+func (s *Session) encodeTerminalSnapshot() ([]byte, error) {
+	s.mu.Lock()
+	scr := s.screen
+	s.mu.Unlock()
+	if scr == nil {
+		return nil, vtscreen.ErrUnavailable
+	}
+	enc, ok := scr.(vtscreen.TerminalEncoder)
+	if !ok {
+		return nil, fmt.Errorf("the %s screen model has no terminal snapshot", vtscreen.ModelName)
+	}
+	return enc.EncodeTerminalSnapshot()
 }
 
 func (s *Session) waitLoop() {

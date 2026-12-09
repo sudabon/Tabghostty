@@ -170,7 +170,8 @@ public actor WSConnection: TerminalFrameSink {
             let decoded: ServerFrame?
             switch message {
             case .string(let text): decoded = ServerFrame.decode(Data(text.utf8))
-            // output / replay のバイナリのメッセージ（attach で `binary: true` を宣言した sid だけ。phase6 design D3 / D4）。
+            // output / replay / Terminal Snapshot のバイナリのメッセージ（attach で `binary: true` を宣言した sid だけ。
+            // phase6 design D3 / D4、snapshot-attach design D3）。届いた順に渡す。
             case .data(let bytes): decoded = ServerFrame.decode(binaryMessage: bytes)
             @unknown default: continue
             }

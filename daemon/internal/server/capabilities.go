@@ -18,6 +18,8 @@ package server
 import (
 	"net/http"
 	"sort"
+
+	"github.com/sudabon/webtabinal/internal/vtscreen"
 )
 
 type capabilityEntry struct {
@@ -32,6 +34,14 @@ var capabilityEntries = []capabilityEntry{
 	// Tabghostty: add-program-status (program-status「Program status
 	// capability announcement」).
 	{value: "program_status", enabled: programStatusEnabled},
+	// Tabghostty: snapshot-attach (bundled-daemon「Snapshot attach」). Decided
+	// by the build alone: a session whose terminal cannot be encoded falls back
+	// to the replay attach by attach.
+	{value: "snapshot:" + vtscreen.LibraryVersion(), enabled: snapshotEnabled},
+}
+
+func snapshotEnabled(*Hub) bool {
+	return vtscreen.TerminalSnapshotSupported()
 }
 
 func programStatusEnabled(h *Hub) bool {
