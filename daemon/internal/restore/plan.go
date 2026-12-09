@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/sudabon/webtabinal/internal/config"
+	"github.com/sudabon/webtabinal/internal/resume"
 )
 
 // PlanItem is one session the daemon should recreate.
@@ -25,8 +26,15 @@ type PlanItem struct {
 	// `claude --continue` and `codex resume --last` both pick the most recent
 	// conversation for the directory, so running two of them would open the same
 	// conversation twice; the later tabs get the command staged on their input
-	// line instead and the user decides.
+	// line instead and the user decides. An item restored from its recorded
+	// argv is staged only when an earlier one has the identical argv.
 	Autorun bool
+	// FromArgv is whether Command is the entry's recorded argv, quoted. The
+	// log then must not show Command. Tabghostty: add-precise-agent-resume.
+	FromArgv bool
+	// ArgvRejected says why the entry's recorded argv was not used; it never
+	// quotes the argv.
+	ArgvRejected string
 }
 
 // Skip records an entry the daemon will not restore, with why.
@@ -48,6 +56,13 @@ type PlanOpts struct {
 	// DirExists reports whether a recorded CWD is still a directory. Nil means
 	// a real filesystem check.
 	DirExists func(string) bool
+	// Trust is the trust rules a recorded argv must pass to be typed. Nil
+	// means recorded argvs are never used. Tabghostty: add-precise-agent-resume.
+	Trust resume.Rules
+	// FileExists and HomeDir are what the trust rules look up; nil means the
+	// real system.
+	FileExists func(string) bool
+	HomeDir    func() (string, error)
 }
 
 // BuildPlan decides what to restore from a snapshot. Entries are taken in
@@ -85,13 +100,17 @@ func BuildPlan(snap Snapshot, cfg config.RestoreConfig, opts PlanOpts) Plan {
 	// autorunTaken tracks which agent+directory pairs already have a tab that
 	// will execute the command.
 	autorunTaken := make(map[string]bool, len(entries))
+	// argvTaken does the same for items restored from a recorded argv, keyed by
+	// the argv itself: a different conversation ID is a different
+	// conversation, whatever the directory. The two maps never meet.
+	argvTaken := make(map[string]bool, len(entries))
+	trustEnv := resume.Env{FileExists: opts.FileExists, HomeDir: opts.HomeDir}
 	for _, entry := range entries {
 		switch entry.Kind {
 		case "", KindAgent:
-			// An entry without a kind is an agent entry, as Load reads it. Argv
-			// is not read here: nothing types a recorded command until a trust
-			// check for it exists, so every agent entry resumes with the
-			// resolved command.
+			// An entry without a kind is an agent entry, as Load reads it. The
+			// usual reasons to skip come first, with or without a recorded
+			// argv: an agent whose resume command is off is not resumed at all.
 			resolution := ResolveCommand(entry.Agent, cfg.Commands)
 			if !resolution.OK {
 				skip(entry, resolution.Reason)
@@ -107,19 +126,33 @@ func BuildPlan(snap Snapshot, cfg config.RestoreConfig, opts PlanOpts) Plan {
 			}
 			agents++
 
-			key := entry.Agent + "\x00" + entry.Cwd
-			autorun := !autorunTaken[key]
-			autorunTaken[key] = true
-			plan.Items = append(plan.Items, PlanItem{
+			item := PlanItem{
 				Kind:               KindAgent,
 				Order:              entry.Order,
 				Cwd:                entry.Cwd,
 				Memo:               entry.Memo,
 				Agent:              entry.Agent,
 				Command:            resolution.Command,
-				Autorun:            autorun,
 				NotificationsMuted: entry.NotificationsMuted,
-			})
+			}
+			// A recorded argv that passes today's trust rules, checked at the
+			// entry's directory, beats the resolved command, a configured
+			// override included (design D13, A15).
+			if len(entry.Argv) > 0 && opts.Trust != nil {
+				if _, err := opts.Trust.Match(entry.Argv, entry.Cwd, trustEnv); err == nil {
+					item.Command = resume.Join(entry.Argv)
+					item.FromArgv = true
+				} else {
+					item.ArgvRejected = err.Error()
+				}
+			}
+			taken, key := autorunTaken, entry.Agent+"\x00"+entry.Cwd
+			if item.FromArgv {
+				taken, key = argvTaken, item.Command
+			}
+			item.Autorun = !taken[key]
+			taken[key] = true
+			plan.Items = append(plan.Items, item)
 		case KindShell:
 			// The setting comes first: it is the clearest reason to give, and
 			// it spares a stat of a directory that will not be used.

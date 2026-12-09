@@ -121,3 +121,13 @@ func psCommPPID(pid int) (comm string, ppid int, err error) {
 	}
 	return comm, ppid, nil
 }
+
+// ParentPID returns the parent process ID of pid, read the same way as the
+// foreground ancestry walk. Tabghostty: add-precise-agent-resume design D6.
+func ParentPID(pid int) (int, error) {
+	if pid <= 0 {
+		return 0, os.ErrNotExist
+	}
+	_, ppid, err := psCommPPID(pid)
+	return ppid, err
+}

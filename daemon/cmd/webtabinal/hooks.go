@@ -27,10 +27,20 @@ func hookSnippets() map[string]hookSnippet {
 	return map[string]hookSnippet{
 		"claude": {
 			path: "~/.claude/settings.json",
-			note: "hook は制御端末を持たないため、OSC を端末へ直接書く方法は使えません。" + paths.CLIName + " notify が loopback API 経由で届けます。",
+			// Tabghostty: add-precise-agent-resume design D11. SessionStart
+			// reports the conversation so each tab resumes its own.
+			note: "hook は制御端末を持たないため、OSC を端末へ直接書く方法は使えません。SessionStart では " + paths.CLIName + " resume-report が会話の ID を（タブごとの会話の再開のため）、Stop では " + paths.CLIName + " notify がターンの完了を、loopback API 経由で届けます。resume-report は何も出力しません。",
 			body: func(bin string) string {
 				return `{
   "hooks": {
+    "SessionStart": [
+      {
+        "matcher": "",
+        "hooks": [
+          { "type": "command", "command": ` + jsonString(bin+` resume-report --agent claude`) + ` }
+        ]
+      }
+    ],
     "Stop": [
       {
         "matcher": "",

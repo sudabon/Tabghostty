@@ -79,15 +79,16 @@
 | 結果 | 起きること |
 |---|---|
 | `Discard`（1〜3 で落ちた） | 何も変えない |
-| `RejectOwner`（4〜6 で落ちた） | その `pid` のレコードを消す。最後に受理した `time` は残す |
-| `Need` | 何も変えずにログに残す（前提 A3） |
+| `RejectOwner`（4〜6 で落ちた。`need` が実装していないキーを挙げたときを含む） | その `pid` のレコードを消す。最後に受理した `time` は残す |
 | `Clear` | その `pid` のレコードを消し、最後に受理した `time` を進める |
 | `Accept` | その `pid` のレコードを置き換え、最後に受理した `time` を進める |
 
 - MAC: 本文の最後の `:mac=` より前のバイト列に `":" + token` を足して `sha256.Sum256`、`hex.EncodeToString`、`subtle.ConstantTimeCompare`。文法で `mac` が最後の組であることを確かめてあるので、最後の `:mac=` が区切りである。
 - 時刻: 比べる「今」は、処理した時刻ではなく読み取った時刻（`receivedAt`）にする（前提 A5）。キューで待った分で窓を外れないようにするため。
-- 文法の細目（前提 A4）: 組が 1 つでも壊れていれば報告ごと捨てる、同じキーが 2 回あれば捨てる、知らないキーは無視する、本文（`7577;` の後）は 2048 バイトまで、`argv` は 64 要素まで、`argv` と `clear` はちょうど一方、`clear` の値は `1` だけ、`clear` と一緒の `cwd` は無視する。指示書の「2048 バイト以上、64 要素以上」は受け手が受け付けるべき最小の大きさなので、ちょうどその大きさを上限にした。tasks の 1 で原文と照らす。
-- 中身: `base64.StdEncoding`（パディングあり）でデコードし、`utf8.Valid` と制御文字（C0・DEL・C1）を確かめる。`cwd` は絶対パスに限る（前提 A7）。
+- 文法（1。落ちたら `Discard`）の細目（前提 A4）: 組が 1 つでも壊れていれば報告ごと捨てる、値は 0 文字以上、`pid`・`time` はちょうど 1 回、`mac` は最後の組だけ、本文（`7577;` の後）は 2048 バイトまで。原文の「2048 バイト」は `ESC ]` から終端までの列全体の最小の大きさなので、本文で 2048 バイトまで受け付ければ、最小の大きさの列はすべて通る（原文は大きいものを受け付けてもよいとする）。原文どおり、本文が `?` だけのもの（将来のための予約）も、組の形でないので捨てる。
+- 中身（5。落ちたら `RejectOwner`）: `pid`・`time`・`mac` 以外のキーの重複、`argv` と `clear` のちょうど一方、`clear` の値は `1` だけ、`argv` は 1〜64 要素、`need`（下記）。原文は「`mac` と `time` を確かめる前に、ほかのキーを解釈しない」「それより後の拒否では、その所有者のレコードをすべて消す」とするので、これらは MAC と時刻の後で判定し、落ちたら `RejectOwner` にする。`pid`・`time`・`mac` の形と重複だけは、MAC と時刻の判定そのものに要るので 1 に置く。知らないキーは無視する。`clear` と一緒の `cwd` は確かめずに無視する（原文に定めが無い）。
+- 中身のデコード: `base64.StdEncoding` でデコードし（原文は「パディングは任意」なので、パディングの無い値は `RawStdEncoding` で読む）、`utf8.Valid` と制御文字（C0・DEL・C1）を確かめる。`cwd` は絶対パスに限る（前提 A7）。
+- `need`: 原文では「この報告を受理するために端末が実装していなければならないキー」を `,` でつないだもの。実装していないキーが 1 つでもあれば、端末はその報告を拒否しなければならない（将来のキーを古い端末が無視しないための仕組み）。デーモンが実装するキーは `pid`・`time`・`mac`・`argv`・`cwd`・`clear`・`need`。すべてがこの中にあれば `need` が無いものとして扱い、そうでなければ（キー名の並びでないものも含めて）中身の検査で落とし、実装していない名前をログに出す（前提 A3）。
 
 ### D6. 所有者の確認
 
@@ -118,7 +119,7 @@
 - 関数の形は `runResumeReport(stdin io.Reader, wErr io.Writer, cfg *config.Store, client *http.Client, args []string, getenv func(string) string) int` とし、標準出力を引数に持たない（書けない形にする。前提 A9）。
 - コマンド全体で 2 秒の期限を 1 つ持ち、標準入力の読み取り（別のゴルーチン、1 MiB まで）と HTTP の両方に効かせる。標準入力が閉じられないままでも 2 秒で 0 を返す。
 - `--agent` が無い・`claude` 以外・余分な引数は、標準エラーに 1 行書いて 0 で終わる（`notify` は使い方の誤りで 1 を返すが、指示書は「どんな失敗でも 0」）。`config.LoadOrCreate` の失敗も 0。
-- `session_id` の UUID の形は、`resume` の `<uuid>` と同じ判定を使う。`source`（`startup` など）は読むだけで、送る中身を変えない。
+- `session_id` の UUID の形は、`resume` の `<uuid>` と同じ判定を使う。`source`（`startup`・`resume`・`clear`・`compact`・`fork` など）は読むだけで、送る中身を変えない。`fork` は tasks 1.2 で確かめた 5 つ目の値で、分かれた新しい会話の ID が届くので、そのまま上書きすればよい。
 
 ### D11. `hooks print claude`
 
@@ -170,7 +171,7 @@
 | MAC | `resume/osc7577_test.go`: 固定のトークンで `pid=74877:time=1795543200:clear=1` の MAC を Go で計算し、`printf '%s' … \| shasum -a 256` の出力と一致すること（`shasum` が無ければ skip）。1 文字違いの MAC・別のトークンで捨てること |
 | 時刻の窓、単調性、後段での拒否 | `resume/osc7577_test.go`・`record_test.go`: ±59 秒は通り ±61 秒は捨てる、同じ `pid` で古い `time` は捨て同じ `time` は通る、別の `pid` は独立、1〜3 の失敗でレコードが残り 4〜6 の失敗でその `pid` だけ消える |
 | `resume-wrap` 相当、実際の PTY | `resume/testdata/resume-wrap.sh`（`$$`・`date +%s`・`base64`・`shasum` で報告を作って出力し、引数のコマンドを `exec` する。所有者の確認は非同期なので、報告した `pid` が包んだプログラムとして生き続ける形にする）を、本物の `Manager` のセッションで `resume-wrap.sh sleep 5` として動かし、`ResumeRecord` が `pi --session <uuid>` になり、`sleep` の終了の後に消えること |
-| `need`、トークンの違い | `need` 付きは記録せず、ログに `need` が出て、既存のレコードが残る。別のセッションのトークンで署名した報告を捨てる |
+| `need`、トークンの違い | 実装していないキーを挙げた `need` は拒否し、その `pid` のレコードを消し、ログに `need` の名前が出る。実装しているキーだけの `need` は受理する。別のセッションのトークンで署名した報告を捨てる |
 | フックの経路 | `cmd/webtabinal/resume_report_test.go`: SessionStart の JSON で `PUT` の本文が期待どおり、`source: "clear"` で ID が置き換わる（`httptest` で受けたものを確かめ、API のテストで置き換えを確かめる）、デーモンが止まっている・セッションの外・UUID でない・標準入力が閉じない、のどれでも 0 で 2 秒ほどで終わる、標準出力が空 |
 | 信頼ルール | `resume/rules_test.go`: 組み込みの 3 つ、余分な引数、`--continue`、`trust_disabled`、`dir` の外、`<path>` の無いファイル、`<id>` の文字、利用者のルールでの置き換え、絶対パスの `argv[0]`、相対パス・似た名前の拒否、制御文字、512 文字 |
 | 復元 | `restore/plan_test.go`・`cmd/webtabinal/restore_test.go`: 同じディレクトリで会話 ID の違う `claude` の 2 項目が両方 `'claude' '--resume' '<ID>'\n` を受け取る、まったく同じ `argv` の 2 本目は改行なし、信頼ルールに通らない項目は `claude --continue`、版 1 の `restore.json` から戻る |
@@ -195,12 +196,24 @@ C2 の design D6 が用意した拡張点に沿って、すべて ADDED で足�
 | Recorded argv requires a trust check | 「Restoring entries from recorded argv」が、判定を `agent-resume` の信頼ルールと定める |
 | Snapshot follows live tabs | そのまま。レコードの変化が「違い」に数えられることと、停止のときの最後の比較にレコードが載ることを「Recording resume commands」で定める |
 
+## 原文との照合（tasks 1.1〜1.3）
+
+- Rex Program Resume Protocol（Revision 0.6）と照らした結果:
+  - `need`: 「この報告を受理するために端末が実装していなければならないキー」の一覧。実装していないキーがあれば拒否する（拒否はその所有者のレコードを消す）。spec「Program resume reports with need」と D5・前提 A3 を、この扱いに直した。
+  - 大きさ: 2048 バイトは列全体（`ESC ]` から終端まで）の最小の大きさ、`argv` は 64 要素が最小。どちらも「最小を超えるものを受け付けてもよい」。本文 2048 バイト・64 要素を上限とし、超えた本文は無視（Rex も「保持できない長さの報告は無視し、前のレコードを残す」）、65 要素以上は拒否とした。
+  - 受理の順: 「`mac` と `time` を、ほかのキーを解釈する前に確かめる」「`mac`・`time` で落ちた報告は完全に無視する」「それより後で拒否したら、その所有者のレコードをすべて消す」。これに合わせ、`pid`・`time`・`mac` 以外の構造の検査（重複したキー、`argv` と `clear`、要素の数、`need`）を MAC と時刻の後（中身の検査）へ移した。値は原文の文法どおり 0 文字以上とした。
+  - 知らないキーは無視する（`need` が挙げたもの以外）。`argv` と `clear` はちょうど一方。`clear` と一緒の `cwd` には定めが無いので、無視のままにした。
+  - MAC: 原文の例（トークン `dummy-token-replace-me`、`pid=74877:time=1795543200:clear=1`）の値 `c30603369f98fef581a4098be889175b0c74f0641e49f8b25f4326cb38f97c93` を `shasum -a 256` で再現できた。テストの固定値に使う。
+  - 原文の推奨のうち採らないもの: 所有者のプロセスの開始時刻を覚えて `pid` の再利用を見分けること（SHOULD。Risks の「`pid` の再利用」のとおり、影響は限られる）。原文の包み役の例は `/dev/tty` に書き、`exec` の前に `OSC7577_TOKEN` を消す。`resume-wrap.sh` もこれにならう。
+- Claude Code の hooks の文書（code.claude.com/docs/en/hooks）と照らした結果: SessionStart の入力に `session_id`・`cwd`・`source` がある。`source` は `startup`・`resume`・`clear`・`compact` に加えて `fork` がある（D10 と spec に足した。送る中身は変えない）。matcher の `""` はすべてに当たる。終了コード 0 の標準出力は会話の文脈に足される（D10 の前提どおり）。SessionStart で終了コード 2 を返しても会話は止まらず、標準エラーが表示されるだけ（D16 のとおり）。
+- `add-program-status` と `restore-all-tabs` はすでに入っている。`EventKind` は `EventTerminalReset` の後に `EventProgramResume` を足す。`Session` は `programs *programstatus.Store` と同じ形で再開レコードの `Store` を持つ。`Entries` は `shell` の項目も作るようになっているので、`argv` を写すのは `agent` の項目だけにする（`shell` の項目は `argv` を持たない、`restore-all-tabs`「Recording shell tabs」）。
+
 ## 指示書に無い判断（前提）
 
 - A1. セッションの再開レコードは「残っているうちで最後に受理したもの」。最新のものが消えたら、1 つ前のものに戻る。D2。
 - A2. `pid` ごとの「最後に受理した `time`」は受理したときだけ進め、同じ `time` は通す。後段での拒否でレコードを消しても残し、所有者の終了で消す。D2、D5。
-- A3. `need` 付きの報告は、すべての検査を通った後に、記録も消去も `time` の更新もせず、`need` の値（文字は文法で限られる）と `pid` をログに出す。`argv` の中身は出さない。D5。tasks の 1 で原文を確かめ、意味が分かれば spec を直す。
-- A4. 文法の細目（壊れた組・重複したキーは報告ごと捨てる、知らないキーは無視、本文 2048 バイト・`argv` 64 要素が上限、`argv` と `clear` はちょうど一方、`clear` は `1` だけ、`clear` と一緒の `cwd` は無視）。D5。
+- A3. `need` は原文（tasks 1.1 で確認）のとおり、実装していないキーを挙げた報告を拒否する（中身の検査で落とし、その `pid` のレコードを消す）。実装しているキーだけなら `need` が無いものとして扱う。ログには `pid` と実装していない名前（キー名の文字に限られる）だけを出し、`argv` の中身は出さない。D5。
+- A4. 文法の細目（壊れた組、`pid`・`time`・`mac` の形と重複、本文 2048 バイトは 1 の文法で捨てる。ほかのキーの重複、`argv` と `clear` はちょうど一方、`clear` は `1` だけ、`argv` は 64 要素まで、`need` は 5 の中身の検査で拒否する。知らないキーは無視、`clear` と一緒の `cwd` は無視）。D5。
 - A5. 時刻の窓は、PTY から読み取った時刻で判定する。D5。
 - A6. シェル自身は所有者になれない。親をたどるのは 64 段まで。D6。
 - A7. `cwd` は絶対パスに限る（OSC 7577 と API の両方）。D5、D9。
@@ -239,7 +252,6 @@ C2 の design D6 が用意した拡張点に沿って、すべて ADDED で足�
 
 ## Open Questions
 
-- `need` の意味（tasks の 1 で原文を確かめる）。今の扱い（記録せずにログ）は、意味が分かるまでの安全側の既定である。意味によって扱いを変えるなら、実装の前に spec「Program resume reports with need」を直す。
 - エージェントとして検出されないタブ（Pi、利用者のルールの `nvim` など）も、信頼ルールに通るレコードがあれば `argv` 付きで記録するか。行うなら `session-restore`「Recording agent tabs」（と、`restore-all-tabs` の「Recording shell tabs」の「`shell` の項目は `argv` を持たない」）を MODIFIED にする必要があり、F3 と合わせて別の change で決めるのがよい。それまでは、この change の OSC 7577 の経路は、検出されたエージェントのタブ（今は `claude`・`codex`・`cursor-agent` と、`restore.commands` で足したもの）でだけ復元に効く。
 - 同じディレクトリで、`argv` のある項目と無い項目が同じ会話を開きうる件（Risks）。`argv` の項目と同じエージェント・ディレクトリの、`argv` の無い項目を入力行に置くだけにするか。
 - サンドボックスや `sudo` に包まれたプロセスからの報告を拒むか（親をたどる途中にシェル以外のプログラムがあれば拒む、など）。

@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/sudabon/webtabinal/internal/config"
+	"github.com/sudabon/webtabinal/internal/resume"
 )
 
 var planNow = time.Date(2026, 8, 19, 12, 0, 0, 0, time.UTC)
@@ -531,5 +532,257 @@ func TestBuildPlanUnknownKindTakesNoShellSlot(t *testing.T) {
 	}
 	if len(plan.Skips) != 1 || !strings.Contains(plan.Skips[0].Reason, `kind "pane"`) {
 		t.Fatalf("skips = %+v, want the pane entry skipped by kind", plan.Skips)
+	}
+}
+
+// Tabghostty: add-precise-agent-resume — session-restore「Restoring entries
+// from recorded argv」「Entries with the same recorded argv run once」(design
+// D13, D16).
+
+const (
+	planUUID  = "0f1c2d3e-0000-4000-8000-000000000001"
+	planUUID2 = "9e8d7c6b-0000-4000-8000-000000000003"
+)
+
+func resumeEntry(order int, cwd, agent string, argv ...string) Entry {
+	e := entry(order, cwd, agent)
+	e.Argv = argv
+	e.ResumeSource = "hook:" + agent
+	return e
+}
+
+// trustedOpts adds the trust rules cfg configures, with ~ at /Users/me and
+// the listed paths as the only files.
+func trustedOpts(cfg config.RestoreConfig, files ...string) PlanOpts {
+	rules, _ := resume.BuildRules(cfg)
+	opts := planOpts()
+	opts.Trust = rules
+	set := map[string]bool{}
+	for _, f := range files {
+		set[f] = true
+	}
+	opts.FileExists = func(p string) bool { return set[p] }
+	opts.HomeDir = func() (string, error) { return "/Users/me", nil }
+	return opts
+}
+
+func quotedClaude(id string) string { return "'claude' '--resume' '" + id + "'" }
+
+func TestBuildPlanRunsEachRecordedConversation(t *testing.T) {
+	cfg := restoreCfg()
+	snap := Snapshot{Sessions: []Entry{
+		resumeEntry(0, "/Users/me/proj", "claude", "claude", "--resume", planUUID),
+		resumeEntry(1, "/Users/me/proj", "claude", "claude", "--resume", planUUID2),
+	}}
+
+	plan := BuildPlan(snap, cfg, trustedOpts(cfg))
+
+	if len(plan.Items) != 2 {
+		t.Fatalf("items = %+v", plan.Items)
+	}
+	for i, id := range []string{planUUID, planUUID2} {
+		item := plan.Items[i]
+		if item.Command != quotedClaude(id) || !item.Autorun || !item.FromArgv || item.ArgvRejected != "" {
+			t.Fatalf("item %d = %+v, want its own conversation run", i, item)
+		}
+		if item.Input() != quotedClaude(id)+"\n" {
+			t.Fatalf("input %d = %q", i, item.Input())
+		}
+	}
+}
+
+func TestBuildPlanStagesAnIdenticalRecordedArgv(t *testing.T) {
+	cfg := restoreCfg()
+	snap := Snapshot{Sessions: []Entry{
+		resumeEntry(0, "/Users/me/a", "claude", "claude", "--resume", planUUID),
+		resumeEntry(1, "/Users/me/b", "claude", "claude", "--resume", planUUID),
+	}}
+
+	plan := BuildPlan(snap, cfg, trustedOpts(cfg))
+
+	if !plan.Items[0].Autorun || plan.Items[1].Autorun {
+		t.Fatalf("items = %+v, want the second identical argv staged", plan.Items)
+	}
+	if plan.Items[1].Input() != quotedClaude(planUUID) {
+		t.Fatalf("staged input = %q, want no newline", plan.Items[1].Input())
+	}
+}
+
+func TestBuildPlanRecordedAndResolvedInOneDirectory(t *testing.T) {
+	cfg := restoreCfg()
+	snap := Snapshot{Sessions: []Entry{
+		resumeEntry(0, "/Users/me/proj", "claude", "claude", "--resume", planUUID),
+		entry(1, "/Users/me/proj", "claude"),
+	}}
+
+	plan := BuildPlan(snap, cfg, trustedOpts(cfg))
+
+	if plan.Items[0].Command != quotedClaude(planUUID) || !plan.Items[0].Autorun {
+		t.Fatalf("item 0 = %+v, want the recorded conversation run", plan.Items[0])
+	}
+	if plan.Items[1].Command != "claude --continue" || !plan.Items[1].Autorun || plan.Items[1].FromArgv {
+		t.Fatalf("item 1 = %+v, want claude --continue run", plan.Items[1])
+	}
+}
+
+func TestBuildPlanUntrustedArgvJoinsTheDirectoryRule(t *testing.T) {
+	cfg := restoreCfg()
+	snap := Snapshot{Sessions: []Entry{
+		entry(0, "/Users/me/proj", "claude"),
+		resumeEntry(1, "/Users/me/proj", "claude", "claude", "--resume", planUUID, "--model", "opus"),
+	}}
+
+	plan := BuildPlan(snap, cfg, trustedOpts(cfg))
+
+	if plan.Items[0].Command != "claude --continue" || !plan.Items[0].Autorun {
+		t.Fatalf("item 0 = %+v", plan.Items[0])
+	}
+	second := plan.Items[1]
+	if second.Command != "claude --continue" || second.Autorun || second.FromArgv {
+		t.Fatalf("item 1 = %+v, want claude --continue staged", second)
+	}
+	if second.ArgvRejected == "" || strings.Contains(second.ArgvRejected, planUUID) {
+		t.Fatalf("reason = %q, want one that does not quote argv", second.ArgvRejected)
+	}
+}
+
+func TestBuildPlanTrustDisabledFallsBack(t *testing.T) {
+	cfg := restoreCfg()
+	cfg.TrustDisabled = []string{"claude"}
+	snap := Snapshot{Sessions: []Entry{resumeEntry(0, "/Users/me/proj", "claude", "claude", "--resume", planUUID)}}
+
+	plan := BuildPlan(snap, cfg, trustedOpts(cfg))
+
+	if item := plan.Items[0]; item.Command != "claude --continue" || item.FromArgv || item.ArgvRejected == "" {
+		t.Fatalf("item = %+v, want claude --continue with a reason", item)
+	}
+}
+
+// A trusted conversation ID wins over a restore.commands override (A15).
+func TestBuildPlanTrustedArgvBeatsTheCommandOverride(t *testing.T) {
+	cfg := restoreCfg()
+	cfg.Commands = map[string]string{"claude": "claude --continue --model opus"}
+	snap := Snapshot{Sessions: []Entry{resumeEntry(0, "/Users/me/proj", "claude", "claude", "--resume", planUUID)}}
+
+	plan := BuildPlan(snap, cfg, trustedOpts(cfg))
+
+	if plan.Items[0].Command != quotedClaude(planUUID) {
+		t.Fatalf("item = %+v, want the recorded conversation", plan.Items[0])
+	}
+}
+
+func TestBuildPlanDisabledAgentSkipsEvenWithArgv(t *testing.T) {
+	cfg := restoreCfg()
+	cfg.Commands = map[string]string{"claude": ""}
+	snap := Snapshot{Sessions: []Entry{resumeEntry(0, "/Users/me/proj", "claude", "claude", "--resume", planUUID)}}
+
+	plan := BuildPlan(snap, cfg, trustedOpts(cfg))
+
+	if len(plan.Items) != 0 {
+		t.Fatalf("items = %+v, want none", plan.Items)
+	}
+	if skip, ok := skipFor(plan, "/Users/me/proj"); !ok || !strings.Contains(skip.Reason, "disabled") {
+		t.Fatalf("skip = %+v, want the disabled reason", plan.Skips)
+	}
+}
+
+func TestBuildPlanArgvEntriesCountTowardMaxSessions(t *testing.T) {
+	cfg := restoreCfg()
+	cfg.MaxSessions = 2
+	snap := Snapshot{Sessions: []Entry{
+		resumeEntry(0, "/a", "claude", "claude", "--resume", planUUID),
+		entry(1, "/b", "codex"),
+		resumeEntry(2, "/c", "claude", "claude", "--resume", planUUID2),
+	}}
+
+	plan := BuildPlan(snap, cfg, trustedOpts(cfg))
+
+	if len(plan.Items) != 2 {
+		t.Fatalf("items = %+v, want two", plan.Items)
+	}
+	if skip, ok := skipFor(plan, "/c"); !ok || !strings.Contains(skip.Reason, "limit") {
+		t.Fatalf("skips = %+v, want /c over the limit", plan.Skips)
+	}
+}
+
+func TestBuildPlanSkipsArgvEntriesForTheUsualReasons(t *testing.T) {
+	cfg := restoreCfg()
+	stale := resumeEntry(1, "/stale", "claude", "claude", "--resume", planUUID2)
+	stale.SeenAt = planNow.Add(-100 * time.Hour)
+	snap := Snapshot{Sessions: []Entry{
+		resumeEntry(0, "/gone", "claude", "claude", "--resume", planUUID),
+		stale,
+	}}
+	opts := trustedOpts(cfg)
+	opts.DirExists = func(p string) bool { return p != "/gone" }
+
+	plan := BuildPlan(snap, cfg, opts)
+
+	if len(plan.Items) != 0 || len(plan.Skips) != 2 {
+		t.Fatalf("plan = %+v, want both skipped", plan)
+	}
+}
+
+// A trust rule's dir is checked against the entry's cwd, with the plan's
+// file and home lookups.
+func TestBuildPlanChecksTrustAgainstTheEntryDirectory(t *testing.T) {
+	cfg := restoreCfg()
+	cfg.Commands = map[string]string{"nvim": "nvim"}
+	cfg.Trust = map[string]config.TrustRule{"nvim": {Command: []string{"nvim", "-S", "<path>"}, Dir: "~/src"}}
+	session := "/Users/me/src/app/Session.vim"
+	snap := Snapshot{Sessions: []Entry{
+		resumeEntry(0, "/Users/me/src/app", "nvim", "nvim", "-S", session),
+		resumeEntry(1, "/Users/me/srcold", "nvim", "nvim", "-S", session),
+		resumeEntry(2, "/Users/me/src/app", "nvim", "nvim", "-S", "/Users/me/src/app/Missing.vim"),
+	}}
+
+	plan := BuildPlan(snap, cfg, trustedOpts(cfg, session))
+
+	if got := plan.Items[0].Command; got != "'nvim' '-S' '"+session+"'" {
+		t.Fatalf("item 0 command = %q, want the recorded command", got)
+	}
+	for _, i := range []int{1, 2} {
+		if got := plan.Items[i]; got.Command != "nvim" || got.FromArgv {
+			t.Fatalf("item %d = %+v, want the resolved command", i, got)
+		}
+	}
+}
+
+// Without trust rules (as a daemon without this change), argv is never typed
+// and the entry takes part in the directory rule (D16, tasks 7.3).
+func TestBuildPlanWithoutTrustIgnoresArgv(t *testing.T) {
+	snap := Snapshot{Sessions: []Entry{
+		resumeEntry(0, "/Users/me/proj", "claude", "claude", "--resume", planUUID),
+		resumeEntry(1, "/Users/me/proj", "claude", "claude", "--resume", planUUID2),
+	}}
+
+	plan := BuildPlan(snap, restoreCfg(), planOpts())
+
+	if plan.Items[0].Command != "claude --continue" || !plan.Items[0].Autorun || plan.Items[0].FromArgv {
+		t.Fatalf("item 0 = %+v, want claude --continue run", plan.Items[0])
+	}
+	if plan.Items[1].Command != "claude --continue" || plan.Items[1].Autorun || plan.Items[1].FromArgv {
+		t.Fatalf("item 1 = %+v, want claude --continue staged", plan.Items[1])
+	}
+}
+
+func TestBuildPlanVersion1EntryResumesWithTheBuiltin(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "restore.json")
+	raw := fmt.Sprintf(`{"version":1,"updated_at":"2026-08-19T11:00:00Z","sessions":[
+		{"order":0,"cwd":"/Users/me/proj","memo":"","agent":"claude","seen_at":"2026-08-19T11:00:00Z",
+		 "argv":["claude","--resume",%q],"resume_source":"hook:claude"}]}`, planUUID)
+	if err := os.WriteFile(path, []byte(raw), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	snap, err := Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg := restoreCfg()
+
+	plan := BuildPlan(snap, cfg, trustedOpts(cfg))
+
+	if len(plan.Items) != 1 || plan.Items[0].Command != "claude --continue" || plan.Items[0].FromArgv {
+		t.Fatalf("items = %+v, want claude --continue", plan.Items)
 	}
 }

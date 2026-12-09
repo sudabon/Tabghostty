@@ -69,8 +69,9 @@ open /Applications/Tabghostty.app  # 新しく同梱したデーモンが起動�
 
 - **デーモンを止めると、Tabghostty 上のすべてのシェルのセッション（動いていたプログラムと画面の中身）が失われます。** 設定の「一般」で「セッションの復元」が有効なら、デーモンを起動し直したときに、止める前に開いていたタブが、同じ順序・メモ・作業ディレクトリ・通知のミュートで開き直します。
   - エージェント（Claude Code など）のタブでは、resume コマンド（`claude --continue` など）を実行します（`restore.max_sessions`、既定 8 個まで）。
+    - Claude Code に SessionStart フック（「エージェント通知フックの設定」）を入れておくと、Claude Code のタブは、それぞれのタブで動いていた会話（`claude --resume <会話の ID>`）に戻ります。同じディレクトリで 2 本動かしていても、`/clear` した後でも、そのタブの最後の会話に戻ります。フックを入れていなければ、今までどおり `claude --continue` です（「会話を特定した再開」）。
   - それ以外のタブ（ふつうのシェルや、`vim`・ビルドを動かしていたタブ）は、作業ディレクトリでシェルだけを開き、何も入力しません。動いていたプログラムと画面の中身は戻りません。開き直す数は `restore.max_shell_tabs`（既定 32 個、1〜64）までです。シェルのタブを開き直さないときは、設定の「一般」の「シェルのタブも復元する」（`restore.shell_tabs`、既定はオン）を外します。
-  - 作業ディレクトリが消えていたタブと、記録が `restore.max_age_hours`（既定 72 時間）より古いタブは開き直さず、理由をデーモンのログに出します。記録は、タブの数・順序・メモ・作業ディレクトリ・ミュート・動いているエージェントが変わったときにだけ書き直されるので、タブを何も変えずに長く動かしていたデーモンを入れ替えるときは、デーモンを止めたあと、起動し直す前に `config.json` の `restore.max_age_hours` を `0` にすると、記録の古さで飛ばしません（「既知の制約」の「設定の反映のタイミング」）。
+  - 作業ディレクトリが消えていたタブと、記録が `restore.max_age_hours`（既定 72 時間）より古いタブは開き直さず、理由をデーモンのログに出します。記録は、タブの数・順序・メモ・作業ディレクトリ・ミュート・動いているエージェント・再開する会話が変わったときにだけ書き直されるので、タブを何も変えずに長く動かしていたデーモンを入れ替えるときは、デーモンを止めたあと、起動し直す前に `config.json` の `restore.max_age_hours` を `0` にすると、記録の古さで飛ばしません（「既知の制約」の「設定の反映のタイミング」）。
   - デーモンを起動したときにタブが 1 つでもあれば、何も開き直しません。
   - シェルのタブの復元に対応したデーモンへの最初の更新では、シェルのタブは開き直しません（前のデーモンがエージェントのタブしか記録していないため）。エージェントのタブは戻ります。次の更新からは、すべてのタブが戻ります。
 - 上記コマンドは `tabghostty-daemon serve` だけを対象とするため、同時に動いている webtabinal（ポート `8642`）のデーモンには影響しません。
@@ -111,6 +112,35 @@ Claude Code や cursor-agent のターン完了を Tabghostty に通知するに
 - `tabghostty-daemon notify` は `TABGHOSTTY_SESSION_ID` を参照し、未設定の環境（他のターミナルなど）では終了コード `0` で何もせず終了します。また、`--session` を指定していないときに `WEBTABINAL_SESSION_ID` が設定されている場合（Tabghostty のタブから `webtabinal serve` を起動した入れ子環境など）も、親タブから引き継がれた `TABGHOSTTY_SESSION_ID` を無視して終了コード `0` で終了します。
 - Tabghostty はシェル起動時に親環境から継承した `WEBTABINAL_*` 変数を取り除くため、webtabinal 上から Tabghostty を起動しても環境変数が混線しません。
 - したがって、`~/.claude/settings.json` や `~/.cursor/hooks.json` のフック配列に `webtabinal notify` と `/Applications/Tabghostty.app/Contents/MacOS/tabghostty-daemon notify` の両方を並記しておけば、どちらのアプリで動かしたときも実行元のアプリだけに通知が届きます。
+- `hooks print claude` の断片には、ターンの完了を届ける `Stop`（`notify`）に加えて、`SessionStart`（`resume-report --agent claude`）が入っています。SessionStart は、タブごとに会話を再開するため（「会話を特定した再開」）に、Claude Code の会話の ID をデーモンに届けます。`matcher` が空なので、起動・再開・`/clear`・compact・fork のたびに届け直します。JSON の部分は次のとおりです。
+
+  ```json
+  {
+    "hooks": {
+      "SessionStart": [
+        {
+          "matcher": "",
+          "hooks": [
+            { "type": "command", "command": "/Applications/Tabghostty.app/Contents/MacOS/tabghostty-daemon resume-report --agent claude" }
+          ]
+        }
+      ],
+      "Stop": [
+        {
+          "matcher": "",
+          "hooks": [
+            { "type": "command", "command": "/Applications/Tabghostty.app/Contents/MacOS/tabghostty-daemon notify --title 'Claude Code'" }
+          ]
+        }
+      ]
+    }
+  }
+  ```
+
+  - `resume-report` は、標準出力に何も書きません（Claude Code は、SessionStart フックの標準出力を会話に足すため）。どんな失敗でも終了コード `0` で、2 秒以内に終わります。`notify` と同じく、`TABGHOSTTY_SESSION_ID` の無い環境と webtabinal の入れ子の環境では何もしません。
+  - SessionStart を入れなければ、今までどおり `claude --continue` で戻ります。すでに `Stop` だけを入れている場合は、`SessionStart` の項目を足してください。
+  - `make install` の直後で、デーモンがまだ古いときは、`resume-report` は何もせずに終わります（デーモンを入れ替えると届くようになります）。
+  - `resume-report` を知らない古い Tabghostty に戻したときは、`SessionStart` の項目を外してください。残しておくと、Claude Code を起動するたびにフックの失敗が表示されます（会話は止まりません）。
 
 ## 使い方
 
@@ -189,6 +219,41 @@ Command-,（またはサイドバーの「設定」）で設定画面を開き�
 - 受け取り自体を止めるときは、`config.json` の `state.program_status` を `false` にします（設定画面にはありません。編集の手順は「既知の制約」の「設定の反映のタイミング」）。`state.enabled`（状態検出）が `false` のときも受け取りません。
 - 動作確認には `bash scripts/osc7501-probe.sh` を Tabghostty のタブで実行します。問い合わせの応答を出し、3 秒おきに `working` → `blocked kind=permission` → `working progress=50` → `done` を申告します（`--bel`、`--error`、`--clear`、`--interval N`。`--help` で説明が出ます）。プローブは `bash` として動くので、デスクトップ通知まで確かめるときは「通知するコマンド」に `bash` を足し（既定の一覧は claude・codex・cursor-agent・agent）、実行してすぐ別のアプリに切り替えます。
 - 古いデーモンにつないでいるときは何も変わりません（「完了・失敗を通知する」も出ません）。古いアプリで新しいデーモンにつなぐと、`done` / `error` の pill は出ず、完了・失敗の通知は今の待ちの通知の形で出ます。
+
+### 会話を特定した再開（SessionStart フック・OSC 7577）
+
+デーモンは、タブごとに「そのタブで動いていた会話を再開するコマンド」（再開レコード）を覚えておき、デーモンを起動し直したとき（「更新の手順」）に、そのコマンドでタブを戻します。中身はセッションの一覧（`GET /api/sessions`）にもログにも出さず、一覧には `resumable`（真偽）だけを出します。
+
+- **Claude Code**: `hooks print claude` の `SessionStart`（「エージェント通知フックの設定」）が、会話の ID を届けます。
+  - 復元では、記録したコマンドを 1 語ずつシングルクォートで囲んで打ちます（`'claude' '--resume' '<会話の ID>'`）。会話の ID が違えば、同じディレクトリのタブもすべて実行します。まったく同じコマンドを持つ 2 本目以降のタブは、入力行に置くだけにします。
+  - Claude Code を終えてシェルのプロンプトに戻ると、1.5 秒後にそのタブの記録を消します。
+  - `restore.commands` で `claude` のコマンドを変えていても（`claude --continue --model opus` など）、信頼された会話の ID があればそちらを使います（フラグは引き継ぎません）。今までどおりのコマンドで戻すときは、`restore.trust_disabled` に `"claude"` を入れます。
+  - 記録するのは、エージェントとして検出されるタブ（claude・codex・cursor-agent と、`restore.commands` で足したもの）だけです。
+- **信頼ルール**: 届いたコマンドは、信頼ルールに語単位で完全に一致するときだけ受け付けます。ルールに無い引数が 1 つでもあれば受け付けません。受け付けるときと、復元するとき（その時点の設定で）の両方で確かめ、復元のときに一致しなければ、理由をログに出して今までのコマンドで戻します。
+  - 組み込みのルールは `claude --resume <uuid>`、`codex resume <uuid>`、`pi --session <uuid>` の 3 つです。
+  - `config.json` の `restore.trust` で足せます。設定画面にはありません（編集の手順は「既知の制約」の「設定の反映のタイミング」）。
+
+    ```json
+    {
+      "restore": {
+        "trust": {
+          "nvim": { "command": ["nvim", "-S", "<path>"], "dir": "~/src" }
+        },
+        "trust_disabled": ["codex"]
+      }
+    }
+    ```
+
+  - `command` の記号: `<uuid>` は 8-4-4-4-12 桁の 16 進、`<path>` は存在するファイル（ディレクトリでないもの）の絶対パス、`<id>` は `A-Z`・`a-z`・`0-9`・`_`・`.`・`-` の 1〜128 文字です。先頭の語は、ただのプログラム名にします（記号や `/` は使えません）。届いたコマンドの先頭は、その名前か、その名前で終わる絶対パスのときだけ一致します。
+  - `dir` を書くと、そのディレクトリ（`~/` はホームディレクトリ）か、その下で再開するときだけ一致します。
+  - 組み込みと同じ名前のルールは、組み込みを置き換えます。`restore.trust_disabled` に入れた名前は、組み込みでも使いません。
+  - 形の正しくないルールは、デーモンの起動時にログに出して、何にも一致しないものとして扱います（`PATCH /api/config` で送ったときは `400`）。
+- **プログラムの作者向け（OSC 7577）**: プログラム自身が再開コマンドを申告する Rex Program Resume Protocol（OSC 7577）も受け取ります。
+  - 各タブのシェルに、タブごとの `OSC7577_TOKEN`（43 文字）を渡します。デーモンを起動した環境から引き継いだ `OSC7577_TOKEN` は落とします。機能の検出は、この変数があるかどうかだけで行います。
+  - 報告 `ESC ] 7577 ; pid=<pid>:time=<Unix 時刻>:argv=<base64>,<base64>,…[:cwd=<base64>]:mac=<64 桁> ST` を、文法 → MAC（`:mac=` より前の本文に `:` とトークンを足した SHA-256。HMAC ではない）→ 時刻（±60 秒、`pid` ごとに単調）→ 所有者（タブのシェルの子孫）→ 中身 → 信頼ルールの順に確かめます。MAC と時刻より後で落ちた報告は、その `pid` の記録を消します。
+  - `clear=1` か、報告したプロセスの終了（約 3 秒以内）で記録を消します。`need` が、デーモンの実装していないキーを挙げていれば拒否します。
+  - デーモンが root で動いているときは、`OSC7577_TOKEN` を渡さず、報告も受け付けません。
+  - 試すときは、タブで `daemon/internal/resume/testdata/resume-wrap.sh sleep 10` を動かします。`pi --session <uuid>` を報告してから `sleep` を実行するので、その間タブの `resumable` が真になり、`sleep` が終わると約 3 秒で偽に戻ります。
 
 ## webtabinal との違い
 

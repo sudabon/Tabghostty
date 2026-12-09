@@ -101,6 +101,17 @@ func (m *Manager) currentEngine() *agentdetect.Engine {
 func (m *Manager) SetEngine(e *agentdetect.Engine) {
 	m.mu.Lock()
 	m.engine = e
+	oldSub := m.resumeSub
+	m.resumeSub = nil
+	m.mu.Unlock()
+	// Tabghostty: add-precise-agent-resume. The hook record's lifetime
+	// follows the engine in use.
+	if oldSub != nil {
+		oldSub()
+	}
+	sub := m.subscribeResume(e)
+	m.mu.Lock()
+	m.resumeSub = sub
 	m.mu.Unlock()
 }
 
@@ -149,6 +160,11 @@ func (m *Manager) observeOutput(s *Session, n int) {
 }
 
 func (m *Manager) observeEvent(s *Session, ev osc.Event) {
+	// Tabghostty: add-precise-agent-resume. Checked off the PTY path.
+	if ev.Kind == osc.EventProgramResume {
+		m.observeProgramResume(s, ev)
+		return
+	}
 	e := m.currentEngine()
 	if e == nil {
 		return
@@ -185,6 +201,8 @@ func (m *Manager) observeEvent(s *Session, ev osc.Event) {
 		e.OnCommandEnd(s.ID)
 	case osc.EventPrompt:
 		e.OnPrompt(s.ID)
+		// Tabghostty: add-precise-agent-resume design D8.
+		m.noteHookPrompt(s)
 	case osc.EventNotify:
 		kind := agentdetect.OSCKind(ev.OSC)
 		if kind == 0 {

@@ -7,12 +7,14 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/sudabon/webtabinal/internal/config"
 	"github.com/sudabon/webtabinal/internal/restore"
+	"github.com/sudabon/webtabinal/internal/resume"
 	"github.com/sudabon/webtabinal/internal/session"
 )
 
@@ -23,6 +25,8 @@ type fakeManager struct {
 	created []created
 	sent    []string
 	failAt  map[string]error
+	// records are the resume records by session ID.
+	records map[string]resume.Record
 }
 
 type created struct {
@@ -40,6 +44,7 @@ func (f *fakeManager) CreateRestored(cwd, memo string, muted bool) (*session.Ses
 	f.created = append(f.created, created{cwd: cwd, memo: memo, muted: muted})
 	// Mirror the real manager: a created session joins the live listing.
 	f.live = append(f.live, session.Info{
+		ID:                 fmt.Sprintf("s%d", len(f.live)),
 		Order:              len(f.live),
 		Cwd:                cwd,
 		Memo:               memo,
@@ -51,6 +56,23 @@ func (f *fakeManager) CreateRestored(cwd, memo string, muted bool) (*session.Ses
 
 func (f *fakeManager) SendWhenReady(_ *session.Session, input string) {
 	f.sent = append(f.sent, input)
+}
+
+func (f *fakeManager) ResumeRecord(id string) (resume.Record, bool) {
+	r, ok := f.records[id]
+	return r, ok
+}
+
+// setRecord gives the live session at cwd a resume record.
+func (f *fakeManager) setRecord(cwd string, argv []string, source string) {
+	for _, info := range f.live {
+		if info.Cwd == cwd {
+			if f.records == nil {
+				f.records = map[string]resume.Record{}
+			}
+			f.records[info.ID] = resume.Record{Argv: argv, Cwd: cwd, Source: source}
+		}
+	}
 }
 
 // setAgent marks a live session as running an agent, as the detector would.
@@ -459,7 +481,7 @@ func recordOnce(t *testing.T, path string, mgr restoreSessions, cfg config.Resto
 	t.Helper()
 	rec := restore.StartRecorder(restore.RecorderOpts{
 		Path:      path,
-		Observe:   func() []restore.Observed { return observedFrom(mgr.List()) },
+		Observe:   func() []restore.Observed { return observedFrom(mgr.List(), mgr.ResumeRecord) },
 		Overrides: func() map[string]string { return cfg.Commands },
 		Ticks:     make(chan time.Time),
 	})
@@ -469,25 +491,31 @@ func recordOnce(t *testing.T, path string, mgr restoreSessions, cfg config.Resto
 
 func TestObservedFromCarriesTheRecorderFields(t *testing.T) {
 	list := []session.Info{
-		{Order: 0, Cwd: "/a", Memo: "memo", Agent: "claude", State: session.StateIdle, NotificationsMuted: true},
-		{Order: 1, Cwd: "/b", Agent: "", State: session.StateRunning},
-		{Order: 2, Cwd: "/c", State: session.StateExited},
+		{ID: "a", Order: 0, Cwd: "/a", Memo: "memo", Agent: "claude", State: session.StateIdle, NotificationsMuted: true},
+		{ID: "b", Order: 1, Cwd: "/b", Agent: "", State: session.StateRunning},
+		{ID: "c", Order: 2, Cwd: "/c", State: session.StateExited},
+		{ID: "d", Order: 3, Cwd: "/d", Agent: "claude", State: session.StateRunning},
 	}
+	argv := []string{"claude", "--resume", "0f1c2d3e-0000-4000-8000-000000000001"}
+	records := map[string]resume.Record{
+		"a": {Argv: argv, Cwd: "/elsewhere", Source: "hook:claude"},
+	}
+	lookup := func(id string) (resume.Record, bool) { r, ok := records[id]; return r, ok }
 
-	got := observedFrom(list)
+	got := observedFrom(list, lookup)
 
 	want := []restore.Observed{
-		{Order: 0, Cwd: "/a", Memo: "memo", Agent: "claude", NotificationsMuted: true},
+		{Order: 0, Cwd: "/a", Memo: "memo", Agent: "claude", NotificationsMuted: true, Argv: argv, ResumeSource: "hook:claude"},
 		{Order: 1, Cwd: "/b"},
 		{Order: 2, Cwd: "/c", Exited: true},
+		{Order: 3, Cwd: "/d", Agent: "claude"},
 	}
-	if len(got) != len(want) {
-		t.Fatalf("observed = %+v, want %d", got, len(want))
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("observed = %+v, want %+v", got, want)
 	}
-	for i := range want {
-		if got[i] != want[i] {
-			t.Fatalf("observed %d = %+v, want %+v", i, got[i], want[i])
-		}
+	// A nil lookup records no resume command.
+	if got := observedFrom(list[:1], nil); got[0].Argv != nil {
+		t.Fatalf("observed = %+v, want no argv without a lookup", got[0])
 	}
 }
 
@@ -651,5 +679,135 @@ func TestRunRestoreFromAnAgentOnlyVersion2Snapshot(t *testing.T) {
 	}
 	if strings.Contains(logs.String(), "shell tab at") {
 		t.Fatalf("log = %q, want no shell tab reopened", logs.String())
+	}
+}
+
+// Tabghostty: add-precise-agent-resume — session-restore「Restoring entries
+// from recorded argv」(design D13, D16).
+
+const (
+	runUUID  = "0f1c2d3e-0000-4000-8000-000000000001"
+	runUUID2 = "9e8d7c6b-0000-4000-8000-000000000003"
+)
+
+func claudeEntry(order int, cwd, id string) restore.Entry {
+	return restore.Entry{Order: order, Cwd: cwd, Agent: "claude", SeenAt: time.Now(),
+		Argv: []string{"claude", "--resume", id}, ResumeSource: "hook:claude"}
+}
+
+func TestRunRestoreResumesEachTabsOwnConversation(t *testing.T) {
+	dir := t.TempDir()
+	proj := makeDirs(t, dir, "proj")[0]
+	path := writeSnapshot(t, dir, claudeEntry(0, proj, runUUID), claudeEntry(1, proj, runUUID2))
+	mgr := &fakeManager{}
+	logger, logs := testLogger()
+
+	if got := runRestore(mgr, restoreConfig(), path, logger); got != 2 {
+		t.Fatalf("restored = %d, want 2", got)
+	}
+	want := []string{
+		"'claude' '--resume' '" + runUUID + "'\n",
+		"'claude' '--resume' '" + runUUID2 + "'\n",
+	}
+	if strings.Join(mgr.sent, "|") != strings.Join(want, "|") {
+		t.Fatalf("sent = %q, want %q", mgr.sent, want)
+	}
+	out := logs.String()
+	if strings.Contains(out, runUUID) || strings.Contains(out, runUUID2) || strings.Contains(out, "--resume") {
+		t.Fatalf("log shows the recorded command:\n%s", out)
+	}
+	if !strings.Contains(out, "claude at "+proj+" runs its recorded resume command") {
+		t.Fatalf("log = %q, want the agent and directory named", out)
+	}
+}
+
+func TestRunRestoreFallsBackWhenTheRecordedCommandIsNotTrusted(t *testing.T) {
+	dir := t.TempDir()
+	proj := makeDirs(t, dir, "proj")[0]
+	path := writeSnapshot(t, dir, claudeEntry(0, proj, runUUID))
+	cfg := restoreConfig()
+	cfg.TrustDisabled = []string{"claude"}
+	mgr := &fakeManager{}
+	logger, logs := testLogger()
+
+	runRestore(mgr, cfg, path, logger)
+
+	if len(mgr.sent) != 1 || mgr.sent[0] != "claude --continue\n" {
+		t.Fatalf("sent = %q, want claude --continue", mgr.sent)
+	}
+	out := logs.String()
+	if !strings.Contains(out, "recorded resume command is not trusted") || strings.Contains(out, runUUID) {
+		t.Fatalf("log = %q, want the reason without the command", out)
+	}
+}
+
+func TestRunRestoreFromAVersion1SnapshotWithArgv(t *testing.T) {
+	dir := t.TempDir()
+	proj := makeDirs(t, dir, "proj")[0]
+	path := filepath.Join(dir, "restore.json")
+	raw := fmt.Sprintf(`{"version":1,"updated_at":%q,"sessions":[{"order":0,"cwd":%q,"memo":"","agent":"claude","seen_at":%q,"argv":["claude","--resume",%q]}]}`,
+		time.Now().UTC().Format(time.RFC3339), proj, time.Now().UTC().Format(time.RFC3339), runUUID)
+	if err := os.WriteFile(path, []byte(raw), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	mgr := &fakeManager{}
+	logger, _ := testLogger()
+
+	runRestore(mgr, restoreConfig(), path, logger)
+
+	if len(mgr.sent) != 1 || mgr.sent[0] != "claude --continue\n" {
+		t.Fatalf("sent = %q, want claude --continue", mgr.sent)
+	}
+}
+
+// Without the SessionStart hook a claude tab holds no record: the snapshot
+// has no argv and the tab comes back with claude --continue (D16, tasks 7.1).
+func TestRunRestoreWithoutTheHookUsesTheBuiltin(t *testing.T) {
+	dir := t.TempDir()
+	proj := makeDirs(t, dir, "proj")[0]
+	path := filepath.Join(dir, "restore.json")
+	cfg := restoreConfig()
+
+	first := &fakeManager{live: []session.Info{{ID: "s0", Order: 0, Cwd: proj, Agent: "claude", State: session.StateRunning}}}
+	recordOnce(t, path, first, cfg)
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(raw), `"argv"`) {
+		t.Fatalf("snapshot = %s, want no argv without a record", raw)
+	}
+
+	second := &fakeManager{}
+	logger, _ := testLogger()
+	runRestore(second, cfg, path, logger)
+	if len(second.sent) != 1 || second.sent[0] != "claude --continue\n" {
+		t.Fatalf("sent = %q, want claude --continue", second.sent)
+	}
+}
+
+// A record taken by the recorder comes back as that tab's own conversation.
+func TestRunRestoreRoundTripsARecordedConversation(t *testing.T) {
+	dir := t.TempDir()
+	proj := makeDirs(t, dir, "proj")[0]
+	path := filepath.Join(dir, "restore.json")
+	cfg := restoreConfig()
+
+	first := &fakeManager{live: []session.Info{
+		{ID: "s0", Order: 0, Cwd: proj, Agent: "claude", State: session.StateRunning},
+		{ID: "s1", Order: 1, Cwd: proj, Agent: "claude", State: session.StateRunning},
+	}}
+	first.records = map[string]resume.Record{
+		"s0": {Argv: []string{"claude", "--resume", runUUID}, Source: "hook:claude"},
+		"s1": {Argv: []string{"claude", "--resume", runUUID2}, Source: "hook:claude"},
+	}
+	recordOnce(t, path, first, cfg)
+
+	second := &fakeManager{}
+	logger, _ := testLogger()
+	runRestore(second, cfg, path, logger)
+	want := "'claude' '--resume' '" + runUUID + "'\n|'claude' '--resume' '" + runUUID2 + "'\n"
+	if got := strings.Join(second.sent, "|"); got != want {
+		t.Fatalf("sent = %q, want %q", got, want)
 	}
 }

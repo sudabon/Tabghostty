@@ -23,7 +23,7 @@ func envValue(env []string, key string) (string, bool) {
 func TestShellEnvDropsInheritedPromptCommand(t *testing.T) {
 	t.Setenv("PROMPT_COMMAND", "_cmux_prompt_command")
 
-	env := shellEnv("session-id", osc.PaletteFor("dark"))
+	env := shellEnv("session-id", osc.PaletteFor("dark"), "")
 
 	if got, ok := envValue(env, "PROMPT_COMMAND"); ok {
 		t.Fatalf("PROMPT_COMMAND = %q, want it dropped", got)
@@ -41,7 +41,7 @@ func TestShellEnvDropsAllInheritedWebTabinalAndTabghosttyVars(t *testing.T) {
 	t.Setenv("TABGHOSTTY_BASHRC_LOADED", "1")
 	t.Setenv("TABGHOSTTY_INSTALL_DIR", "/tmp/apps")
 
-	env := shellEnv("new-session-id", osc.PaletteFor("dark"))
+	env := shellEnv("new-session-id", osc.PaletteFor("dark"), "")
 
 	for _, key := range []string{
 		"WEBTABINAL_SESSION_ID",
@@ -67,7 +67,7 @@ func TestShellEnvPreservesUnrelatedEnvironment(t *testing.T) {
 	t.Setenv("SHELLENV_PROBE", "keep-me")
 	t.Setenv("PATH", "/usr/bin:/bin")
 
-	env := shellEnv("session-id", osc.PaletteFor("dark"))
+	env := shellEnv("session-id", osc.PaletteFor("dark"), "")
 
 	if got, ok := envValue(env, "SHELLENV_PROBE"); !ok || got != "keep-me" {
 		t.Fatalf("unrelated variable = %q (present=%v), want %q", got, ok, "keep-me")
@@ -88,12 +88,129 @@ func TestShellEnvStillAppliesThemeAndLocale(t *testing.T) {
 	t.Setenv("PROMPT_COMMAND", "_cmux_prompt_command")
 	t.Setenv("TERM_THEME", "stale")
 
-	env := shellEnv("session-id", osc.PaletteFor("dark"))
+	env := shellEnv("session-id", osc.PaletteFor("dark"), "")
 
 	if got, ok := envValue(env, "TERM_THEME"); !ok || got == "stale" {
 		t.Fatalf("TERM_THEME = %q (present=%v), want the palette value", got, ok)
 	}
 	if _, ok := envValue(env, "LANG"); !ok {
 		t.Fatal("LANG should be set from the detected locale")
+	}
+}
+
+// Tabghostty: add-precise-agent-resume — agent-resume「Program resume token」
+// and bundled-daemon「Standalone runtime identity」(design D3).
+
+func countEnv(env []string, key string) int {
+	n := 0
+	for _, e := range env {
+		if strings.HasPrefix(e, key+"=") {
+			n++
+		}
+	}
+	return n
+}
+
+func isBase64URL43(s string) bool {
+	if len(s) != 43 {
+		return false
+	}
+	for _, c := range s {
+		if !('A' <= c && c <= 'Z' || 'a' <= c && c <= 'z' || '0' <= c && c <= '9' || c == '_' || c == '-') {
+			return false
+		}
+	}
+	return true
+}
+
+func TestResumeTokenIsBase64URL(t *testing.T) {
+	a, b := newResumeToken(), newResumeToken()
+	if !isBase64URL43(a) || !isBase64URL43(b) {
+		t.Fatalf("tokens %q, %q, want 43 characters of A-Z a-z 0-9 _ -", a, b)
+	}
+	if a == b {
+		t.Fatal("two tokens are equal")
+	}
+}
+
+func TestShellEnvExportsTheSessionTokenOnce(t *testing.T) {
+	t.Setenv("OSC7577_TOKEN", "parent-token")
+
+	env := shellEnv("session-id", osc.PaletteFor("dark"), "session-token")
+
+	if n := countEnv(env, "OSC7577_TOKEN"); n != 1 {
+		t.Fatalf("OSC7577_TOKEN appears %d times, want once", n)
+	}
+	if got, _ := envValue(env, "OSC7577_TOKEN"); got != "session-token" {
+		t.Fatalf("OSC7577_TOKEN = %q, want the session's token", got)
+	}
+}
+
+func TestShellEnvWithoutTokenDropsTheInheritedOne(t *testing.T) {
+	t.Setenv("OSC7577_TOKEN", "parent-token")
+
+	env := shellEnv("session-id", osc.PaletteFor("dark"), "")
+
+	if got, ok := envValue(env, "OSC7577_TOKEN"); ok {
+		t.Fatalf("OSC7577_TOKEN = %q, want it absent", got)
+	}
+}
+
+// Only the exact name is dropped; a variable that merely starts with it is
+// someone else's.
+func TestShellEnvKeepsLookalikeTokenNames(t *testing.T) {
+	t.Setenv("OSC7577_TOKEN_EXTRA", "keep")
+
+	env := shellEnv("session-id", osc.PaletteFor("dark"), "")
+
+	if got, ok := envValue(env, "OSC7577_TOKEN_EXTRA"); !ok || got != "keep" {
+		t.Fatalf("OSC7577_TOKEN_EXTRA = %q (present=%v), want it kept", got, ok)
+	}
+}
+
+func createTokenSession(t *testing.T) *Session {
+	t.Helper()
+	s, err := Create(CreateOpts{Shell: "/bin/sh", Cwd: t.TempDir()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = s.Close() })
+	return s
+}
+
+func TestCreatedSessionsGetTheirOwnToken(t *testing.T) {
+	t.Setenv("OSC7577_TOKEN", "parent-token")
+
+	a, b := createTokenSession(t), createTokenSession(t)
+
+	for _, s := range []*Session{a, b} {
+		if !isBase64URL43(s.resumeToken) {
+			t.Fatalf("token %q, want 43 characters of base64url", s.resumeToken)
+		}
+		if n := countEnv(s.cmd.Env, "OSC7577_TOKEN"); n != 1 {
+			t.Fatalf("shell environment has %d OSC7577_TOKEN, want 1", n)
+		}
+		if got, _ := envValue(s.cmd.Env, "OSC7577_TOKEN"); got != s.resumeToken || got == "parent-token" {
+			t.Fatalf("shell OSC7577_TOKEN = %q, want the session's own token", got)
+		}
+	}
+	if a.resumeToken == b.resumeToken {
+		t.Fatal("two sessions share a token")
+	}
+}
+
+func TestRootDaemonExportsNoToken(t *testing.T) {
+	t.Setenv("OSC7577_TOKEN", "parent-token")
+	orig := geteuid
+	geteuid = func() int { return 0 }
+	t.Cleanup(func() { geteuid = orig })
+
+	s := createTokenSession(t)
+
+	if s.resumeToken != "" {
+		t.Fatalf("token = %q, want none when running as root", s.resumeToken)
+	}
+	if got, ok := envValue(s.cmd.Env, "OSC7577_TOKEN"); ok {
+		t.Fatalf("shell OSC7577_TOKEN = %q, want it absent", got)
 	}
 }

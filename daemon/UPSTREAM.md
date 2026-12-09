@@ -47,6 +47,13 @@ git -C ../webtabinal archive <commit> go.mod go.sum LICENSE cmd internal tests/f
 | `internal/server/notify_program_test.go`、`program_frames_test.go` | `agent_done`・`agent_error` の通知と重複排除、`agent_state` と `sessions` の新しい項目、`program_status` の宣言と `hello` の送り直し（`add-program-status` design D6） |
 | `tests/fixtures/agents/agy/1.5.19/` | `agy` 1.5.19 の入力フィクスチャ（`case.json`、`metadata.json`、`stream.raw`） |
 | `tests/fixtures/agents/**/screen.txt`、`screen.meta.json` | `make screens` が生成する最終画面（取り込み直した後は `make screens` で作り直す） |
+| `internal/resume/`（`quote.go`、`rules.go`、`osc7577.go`、`record.go` とそれぞれの `_test.go`） | `add-precise-agent-resume`（`openspec/changes/add-precise-agent-resume`）: `argv` を POSIX のシングルクォートでつないだ 1 行にする `Join`、信頼ルール（組み込みの `claude`・`codex`・`pi`、`restore.trust`・`restore.trust_disabled` からの組み立て、語単位の照合、`<uuid>`・`<path>`・`<id>`、`dir`、512 文字）、OSC 7577 の報告の検証（文法 → MAC → 時刻 → 所有者 → 中身・`need` → 信頼ルール、結果は `Discard`・`RejectOwner`・`Clear`・`Accept`）、セッションごとの再開レコード（フックの枠と `pid` ごとの枠、最後に受理した `time`、16 枠） |
+| `internal/resume/testdata/resume-wrap.sh` | `add-precise-agent-resume`: OSC 7577 の報告（`pi --session <uuid>`）を自分の `pid` で出してから引数のコマンドを `exec` するテスト用の包み役（Rex の `resume-wrap` の例にならう） |
+| `internal/session/resume.go`、`resume_test.go`、`resume_owner_test.go` | `add-precise-agent-resume`: 報告を PTY の読み取りから切り離して検証するゴルーチン（キュー 32 件）、所有者（シェルの子孫、64 段まで）の判定、所有者の終了での消去（1.5 秒後）、フックの記録の寿命（プロンプトが戻りエージェントが外れてから 1.5 秒）、`Manager.ResumeRecord`・`ReportHookResume`、ログに秘密を出さないこと、実際の PTY での `resume-wrap.sh` のテスト |
+| `internal/agentdetect/process_parent_test.go` | `add-precise-agent-resume`: `ParentPID` のテスト |
+| `internal/server/resume_test.go` | `add-precise-agent-resume`: `PUT /api/sessions/{id}/resume` の 204・422・400・401 のテスト |
+| `cmd/webtabinal/resume_report.go`、`resume_report_test.go` | `add-precise-agent-resume`: `resume-report --agent claude`（SessionStart フックの入力から `PUT /api/sessions/{id}/resume` を送る。常に 0 で終わり、2 秒で打ち切り、標準出力に書かない）とそのテスト（`TestMain` で、テストのバイナリを `main()` として子プロセスで動かす） |
+| `cmd/webtabinal/shutdown_test.go` | `add-precise-agent-resume`: 停止のときに `Recorder.Stop` が `Manager.Close` より先に走り、最後のスナップショットに再開レコードが載ることのテスト |
 
 ### 変更したファイル
 
@@ -77,6 +84,13 @@ git -C ../webtabinal archive <commit> go.mod go.sum LICENSE cmd internal tests/f
 | `internal/server/notify_scope_test.go` | `add-program-status`: テスト用の `agentHub` に検出エンジン（`eng`）を持たせる |
 | `internal/config/config.go`、`config_test.go` | `add-program-status`: `state.program_status`・`state.notify_on_done`（どちらも既定 `true`）とそのテスト |
 | `internal/restore/snapshot.go`、`snapshot_test.go`、`recorder.go`、`recorder_test.go`、`plan.go`、`plan_test.go` | `restore-snapshot-v2`: 復元スナップショットを版 2 にする（`Version = 2`、`KindAgent`、`Entry` の `kind`・`argv`・`resume_source`・`notifications_muted`。どれも `omitempty`）。`Load` が版 1 と版 2 を読み分け、版 1 の項目は `kind: "agent"` で、`argv`・`resume_source`・`notifications_muted` を捨てて読む。版 2 で `kind` の無い項目は `agent`。`Entries` が `Kind: KindAgent` を付け、`BuildPlan` が `agent` 以外の種類の項目を理由つきで飛ばす。`restore-all-tabs`（`openspec/changes/restore-all-tabs`）: すべてのタブを記録する（`KindShell`、`Observed` の `NotificationsMuted`・`Exited`。終了したタブと作業ディレクトリが空のタブは記録しない。再開コマンドが決まらないタブは `shell`）。どちらの種類にもミュートを記録する。`BuildPlan` が `shell` の項目も記録の順に戻し（`PlanItem` の `Kind`・`NotificationsMuted`）、上限を種類ごとに数える（`restore.max_sessions` と `restore.max_shell_tabs`）。`restore.shell_tabs` が偽ならシェルの項目を理由つきで飛ばす。ディレクトリと年齢の確認を `placeable` にまとめる。版は 2 のまま |
+| `internal/osc/parser.go`、`parser_test.go` | `add-precise-agent-resume`: `7577;` で始まる OSC を `EventProgramResume`（`EventKind` の末尾。本文は `Event.Raw`、検証しない）にし、OSC 7 より前に判定する。`Event.ReceivedAt` を足す |
+| `internal/session/session.go`、`manager.go`、`detect.go`、`shellenv_test.go`、`locale_test.go` | `add-precise-agent-resume`: セッションごとの `OSC7577_TOKEN`（32 バイトの base64url。root のときは作らない）を `shellEnv` で渡し、`dropForeignShellHooks` で親の `OSC7577_TOKEN` を落とす。`Session` に再開レコードと検証のキュー、`CreateOpts.OnProgramResume`、`Info.Resumable`（`resumable`）。`handleEvents` が報告に読み取った時刻を付け、`Manager` は報告をキューに積んでサーバーのフックへは渡さない。`pollFallback` で所有者の終了を確かめ、`EventPrompt` と `SubscribeAgent` でフックの記録の寿命を見る。`SetEngine` が購読を付け直す。`Manager.Close` を 2 回呼んでもよいようにする。`handleExit`・`Close` で検証のゴルーチンとタイマーを止める |
+| `internal/agentdetect/process.go`、`process_stub.go` | `add-precise-agent-resume`: `ParentPID` を公開する（`psCommPPID` と同じ `ps` の読み方。unix 以外は `errors.ErrUnsupported`） |
+| `internal/server/server.go`、`api.go` | `add-precise-agent-resume`: `PUT /api/sessions/{id}/resume`（本文 64 KiB まで。壊れた JSON は 400、無い・終了したセッションは 204、形か信頼ルールで落ちたら 422） |
+| `internal/restore/recorder.go`、`recorder_test.go`、`plan.go`、`plan_test.go`、`snapshot.go` | `add-precise-agent-resume`: `Observed` の `Argv`・`ResumeSource` を `agent` の項目にだけ写す（空は `nil`）。`BuildPlan` が、従来の飛ばし方の後で `PlanOpts.Trust` に照らし、通った `argv` をクォートして打つ（`PlanItem.FromArgv`・`ArgvRejected`、`PlanOpts.FileExists`・`HomeDir`）。`argv` の項目どうしは `argv` が同じときだけ 2 本目を入力行に置く。`Trust` が無ければ従来どおり `argv` を使わない。`Recorder.Stop` を `nil` でも呼べるようにする。`Entry.Argv` のコメントを直す |
+| `internal/config/config.go`、`config_test.go` | `add-precise-agent-resume`: `restore.trust`（`TrustRule`）・`restore.trust_disabled`（無ければ空）、`ValidateTrustRule` と `PATCH` での検証、`clone` での複製、そのテスト |
+| `cmd/webtabinal/`（`main.go`、`hooks.go`、`hooks_test.go`、`restore.go`、`restore_test.go`） | `add-precise-agent-resume`: `resume-report` サブコマンドと `usage()`、起動時に不正な信頼ルールをログに出す、停止を `stopRestoreAndSessions` にまとめる。`hooks print claude` に SessionStart（`resume-report --agent claude`）を足し、`note` を直す。`restoreSessions` に `ResumeRecord`、`observedFrom` がレコードを写す。`runRestore` が信頼ルールを `BuildPlan` に渡し、記録したコマンドをログに出さない。そのテスト |
 
 ## 取り込み元から引き継いだ既知の問題
 

@@ -18,6 +18,7 @@ import (
 	"github.com/sudabon/webtabinal/internal/logging"
 	"github.com/sudabon/webtabinal/internal/paths"
 	"github.com/sudabon/webtabinal/internal/restore"
+	"github.com/sudabon/webtabinal/internal/resume"
 	"github.com/sudabon/webtabinal/internal/server"
 	"github.com/sudabon/webtabinal/internal/session"
 	"github.com/sudabon/webtabinal/internal/static"
@@ -58,6 +59,14 @@ func main() {
 			os.Exit(0)
 		}
 		os.Exit(runNotify(os.Stdout, os.Stderr, cfg, nil, opts))
+	case "resume-report":
+		// Tabghostty: add-precise-agent-resume. A SessionStart hook: exit 0
+		// whatever happens, and never write to standard output.
+		cfg, err := config.LoadOrCreate()
+		if err != nil {
+			os.Exit(0)
+		}
+		os.Exit(runResumeReport(os.Stdin, os.Stderr, cfg, nil, os.Args[2:], os.Getenv))
 	case "hooks":
 		os.Exit(runHooksPrint(os.Stdout, os.Stderr, os.Args[2:], resolvedExecutable()))
 	case "install":
@@ -128,8 +137,20 @@ func runServe() error {
 		logger.Printf("bash integration written to %s", bashPath)
 	}
 
+	// Tabghostty: add-precise-agent-resume. A trust rule config.json gets
+	// wrong is logged and matches nothing; the daemon still starts.
+	_, problems := resume.BuildRules(cfg.Get().Restore)
+	for _, p := range problems {
+		logger.Printf("restore.trust: %v", p)
+	}
+
 	mgr := session.NewManager(cfg, logger)
-	defer mgr.Close()
+	// One deferred call keeps the shutdown order: the recorder's last
+	// comparison runs while the sessions (and their resume records) are still
+	// alive, then the sessions close. It also runs when an early return comes
+	// before the recorder exists. Tabghostty: add-precise-agent-resume design D14.
+	var recorder *restore.Recorder
+	defer func() { stopRestoreAndSessions(recorder, mgr) }()
 
 	restorePath, err := paths.RestorePath()
 	if err != nil {
@@ -138,15 +159,12 @@ func runServe() error {
 	// Before the server starts listening, so a client that attaches straight
 	// away already sees the restored tabs.
 	runRestore(mgr, cfg.Get().Restore, restorePath, logger)
-	recorder := restore.StartRecorder(restore.RecorderOpts{
+	recorder = restore.StartRecorder(restore.RecorderOpts{
 		Path:      restorePath,
-		Observe:   func() []restore.Observed { return observedFrom(mgr.List()) },
+		Observe:   func() []restore.Observed { return observedFrom(mgr.List(), mgr.ResumeRecord) },
 		Overrides: func() map[string]string { return cfg.Get().Restore.Commands },
 		Logger:    logger,
 	})
-	// Registered after mgr.Close, so this runs first and the final snapshot is
-	// taken while the sessions are still alive.
-	defer recorder.Stop()
 
 	hub := server.NewHub(mgr, cfg, logger)
 	srv := server.New(cfg, logger, hub, static.Handler())
@@ -172,10 +190,21 @@ func runServe() error {
 	return nil
 }
 
+// stopRestoreAndSessions writes the final snapshot and then closes the
+// sessions, in that order (tested in shutdown_test.go). A nil recorder only
+// closes the sessions.
+func stopRestoreAndSessions(recorder interface{ Stop() }, mgr interface{ Close() }) {
+	if recorder != nil {
+		recorder.Stop()
+	}
+	mgr.Close()
+}
+
 func usage() {
-	fmt.Fprintf(os.Stderr, "usage: %s <serve|install|uninstall|status|open|state|notify|hooks>\n", paths.CLIName)
+	fmt.Fprintf(os.Stderr, "usage: %s <serve|install|uninstall|status|open|state|notify|resume-report|hooks>\n", paths.CLIName)
 	fmt.Fprintf(os.Stderr, "       %s state snapshot <session-id> [--lines N] [--buffer active|primary|alternate] [--json]\n", paths.CLIName)
 	fmt.Fprintf(os.Stderr, "       %s\n", notifyUsage())
+	fmt.Fprintf(os.Stderr, "       %s\n", resumeReportUsage())
 	fmt.Fprintf(os.Stderr, "       %s\n", hooksUsage())
 }
 

@@ -708,6 +708,7 @@ func TestRestoreDefaults(t *testing.T) {
 	want := RestoreConfig{
 		Enabled: true, Commands: map[string]string{}, MaxSessions: 8, MaxAgeHours: 72,
 		ShellTabs: true, MaxShellTabs: 32,
+		Trust: map[string]TrustRule{}, TrustDisabled: []string{},
 	}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("restore = %+v, want %+v", got, want)
@@ -864,6 +865,7 @@ func TestPatchShellTabsKeepsTheOtherRestoreFields(t *testing.T) {
 	want := RestoreConfig{
 		Enabled: true, Commands: map[string]string{"claude": "claude --resume"},
 		MaxSessions: 4, MaxAgeHours: 0, ShellTabs: false, MaxShellTabs: 10,
+		Trust: map[string]TrustRule{}, TrustDisabled: []string{},
 	}
 	if !reflect.DeepEqual(got.Restore, want) {
 		t.Fatalf("restore = %+v, want %+v", got.Restore, want)
@@ -1010,5 +1012,158 @@ func TestPatchProgramStatusSettings(t *testing.T) {
 	}
 	if got.State.ProgramStatus || !got.State.NotifyOnDone {
 		t.Fatalf("state = %+v, want program_status off and notify_on_done on", got.State)
+	}
+}
+
+// Tabghostty: add-precise-agent-resume — agent-resume「User resume trust
+// configuration」(design D12, D15).
+
+func TestTrustKeysDefaultToEmpty(t *testing.T) {
+	store := storeWithConfig(t, `{"restore":{"enabled":true}}`)
+
+	got := store.Public().Restore
+	if got.Trust == nil || len(got.Trust) != 0 {
+		t.Fatalf("trust = %#v, want an empty non-nil map", got.Trust)
+	}
+	if got.TrustDisabled == nil || len(got.TrustDisabled) != 0 {
+		t.Fatalf("trust_disabled = %#v, want an empty non-nil slice", got.TrustDisabled)
+	}
+}
+
+func TestTrustKeysAreReadFromTheFile(t *testing.T) {
+	store := storeWithConfig(t, `{"restore":{
+		"trust":{"nvim":{"command":["nvim","-S","<path>"],"dir":"~/src"}},
+		"trust_disabled":["codex"]}}`)
+
+	got := store.Public().Restore
+	want := map[string]TrustRule{"nvim": {Command: []string{"nvim", "-S", "<path>"}, Dir: "~/src"}}
+	if !reflect.DeepEqual(got.Trust, want) {
+		t.Fatalf("trust = %#v, want %#v", got.Trust, want)
+	}
+	if !reflect.DeepEqual(got.TrustDisabled, []string{"codex"}) {
+		t.Fatalf("trust_disabled = %#v, want [codex]", got.TrustDisabled)
+	}
+}
+
+// A hand-written mistake must not stop the daemon from starting; the rule is
+// checked again, and ignored, where the trust rules are built.
+func TestInvalidTrustRuleInTheFileDoesNotFailLoad(t *testing.T) {
+	store := storeWithConfig(t, `{"restore":{"trust":{
+		"bad":{"command":["nvim","<name>"]},
+		"good":{"command":["nvim","-S","<path>"]}},
+		"trust_disabled":[""]}}`)
+
+	got := store.Public().Restore
+	if len(got.Trust) != 2 {
+		t.Fatalf("trust = %#v, want both rules kept as written", got.Trust)
+	}
+}
+
+func TestPatchRejectsInvalidTrust(t *testing.T) {
+	rule := func(r map[string]any) map[string]any {
+		return map[string]any{"restore": map[string]any{"trust": map[string]any{"x": r}}}
+	}
+	tests := []struct {
+		name  string
+		patch map[string]any
+	}{
+		{"blank name", map[string]any{"restore": map[string]any{"trust": map[string]any{"  ": map[string]any{"command": []any{"nvim"}}}}}},
+		{"no command", rule(map[string]any{})},
+		{"empty command", rule(map[string]any{"command": []any{}})},
+		{"blank first word", rule(map[string]any{"command": []any{" ", "-S"}})},
+		{"placeholder first word", rule(map[string]any{"command": []any{"<path>", "-S"}})},
+		{"first word with a slash", rule(map[string]any{"command": []any{"bin/nvim", "-S"}})},
+		{"absolute first word", rule(map[string]any{"command": []any{"/usr/bin/nvim"}})},
+		{"unknown placeholder", rule(map[string]any{"command": []any{"nvim", "<name>"}})},
+		{"control character", rule(map[string]any{"command": []any{"nvim", "-S\n"}})},
+		{"control character in first word", rule(map[string]any{"command": []any{"nv\u0007im"}})},
+		{"relative dir", rule(map[string]any{"command": []any{"nvim"}, "dir": "src"})},
+		{"bare tilde dir", rule(map[string]any{"command": []any{"nvim"}, "dir": "~"})},
+		{"blank trust_disabled", map[string]any{"restore": map[string]any{"trust_disabled": []any{"codex", " "}}}},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			store := newTestStore(t)
+			before := store.Public().Restore
+			if _, err := store.Patch(tc.patch); err == nil {
+				t.Fatal("Patch accepted an invalid trust config")
+			}
+			if got := store.Public().Restore; !reflect.DeepEqual(got, before) {
+				t.Fatalf("stored restore changed to %+v, want %+v", got, before)
+			}
+		})
+	}
+}
+
+func TestPatchAcceptsTrustRules(t *testing.T) {
+	store := newTestStore(t)
+
+	got, err := store.Patch(map[string]any{"restore": map[string]any{
+		"trust": map[string]any{
+			"nvim":   map[string]any{"command": []any{"nvim", "-S", "<path>"}, "dir": "~/src"},
+			"claude": map[string]any{"command": []any{"claude", "--resume", "<uuid>"}, "dir": "/Users/me/work"},
+			"tool":   map[string]any{"command": []any{"tool", "--id", "<id>"}},
+		},
+		"trust_disabled": []any{"codex"},
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got.Restore.Trust) != 3 || got.Restore.Trust["nvim"].Dir != "~/src" {
+		t.Fatalf("trust = %#v, want the three rules stored", got.Restore.Trust)
+	}
+	if !reflect.DeepEqual(got.Restore.TrustDisabled, []string{"codex"}) {
+		t.Fatalf("trust_disabled = %#v, want [codex]", got.Restore.TrustDisabled)
+	}
+
+	// Like restore.commands, a later patch adds or replaces rules by name.
+	got, err = store.Patch(map[string]any{"restore": map[string]any{
+		"trust": map[string]any{"tool": map[string]any{"command": []any{"tool", "<id>"}}},
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got.Restore.Trust) != 3 || !reflect.DeepEqual(got.Restore.Trust["tool"], TrustRule{Command: []string{"tool", "<id>"}}) {
+		t.Fatalf("trust = %#v, want tool replaced and the others kept", got.Restore.Trust)
+	}
+}
+
+// The app patches restore.enabled on its own; the trust keys it never shows
+// must survive.
+func TestPatchRestoreEnabledKeepsTheTrustKeys(t *testing.T) {
+	store := storeWithConfig(t, `{"restore":{"trust":{"nvim":{"command":["nvim","-S","<path>"]}},"trust_disabled":["codex"]}}`)
+
+	got, err := store.Patch(map[string]any{"restore": map[string]any{"enabled": false}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got.Restore.Trust) != 1 || !reflect.DeepEqual(got.Restore.TrustDisabled, []string{"codex"}) {
+		t.Fatalf("restore = %+v, want the trust keys kept", got.Restore)
+	}
+}
+
+func TestGetDoesNotShareTrustBacking(t *testing.T) {
+	store := storeWithConfig(t, `{"restore":{"trust":{"nvim":{"command":["nvim","-S","<path>"]}},"trust_disabled":["codex"]}}`)
+
+	cfg := store.Get()
+	cfg.Restore.Trust["nvim"].Command[0] = "tampered"
+	cfg.Restore.Trust["other"] = TrustRule{Command: []string{"x"}}
+	cfg.Restore.TrustDisabled[0] = "tampered"
+
+	got := store.Get().Restore
+	if got.Trust["nvim"].Command[0] != "nvim" || len(got.Trust) != 1 {
+		t.Fatalf("trust = %#v, want the caller's writes not to reach it", got.Trust)
+	}
+	if got.TrustDisabled[0] != "codex" {
+		t.Fatalf("trust_disabled = %#v, want the caller's write not to reach it", got.TrustDisabled)
+	}
+}
+
+func TestValidateTrustRule(t *testing.T) {
+	if err := ValidateTrustRule("nvim", TrustRule{Command: []string{"nvim", "-S", "<path>"}, Dir: "~/src"}); err != nil {
+		t.Fatalf("valid rule rejected: %v", err)
+	}
+	if err := ValidateTrustRule("x", TrustRule{Command: []string{"nvim", "<name>"}}); err == nil {
+		t.Fatal("rule with <name> accepted")
 	}
 }

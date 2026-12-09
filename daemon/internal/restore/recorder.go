@@ -25,13 +25,19 @@ type Observed struct {
 	// Exited is whether the tab's shell has exited. It is a flag rather than
 	// the session state so this package need not know the session states.
 	Exited bool
+	// Argv and ResumeSource are the session's resume record, if it holds
+	// one. Only an agent entry carries them. Tabghostty:
+	// add-precise-agent-resume.
+	Argv         []string
+	ResumeSource string
 }
 
 // Entries builds the snapshot entries for a set of live sessions, in the order
 // given. Every tab that is still running and has a working directory is
 // recorded: a tab whose detected agent has a resume command as an agent entry,
-// and any other tab as a shell entry, which carries no agent because nothing
-// will be run in it. An exited tab, or one with no directory to reopen in, is
+// carrying the session's resume record when it holds one, and any other tab as
+// a shell entry, which carries no agent and no record because nothing will be
+// run in it. An exited tab, or one with no directory to reopen in, is
 // left out. Configuration that only decides what to restore, such as
 // restore.shell_tabs and the limits, is applied when restoring, not here.
 func Entries(observed []Observed, overrides map[string]string, now time.Time) []Entry {
@@ -51,6 +57,13 @@ func Entries(observed []Observed, overrides map[string]string, now time.Time) []
 		if Restorable(o.Agent, overrides) {
 			e.Kind = KindAgent
 			e.Agent = o.Agent
+			// The entry's cwd stays the tab's; the record's directory only
+			// decided whether it was trusted (design A13). An empty argv is
+			// recorded as none, so nil and empty never differ in a comparison.
+			if len(o.Argv) > 0 {
+				e.Argv = append([]string(nil), o.Argv...)
+				e.ResumeSource = o.ResumeSource
+			}
 		}
 		out = append(out, e)
 	}
@@ -154,8 +167,12 @@ func (r *Recorder) Tick() {
 }
 
 // Stop ends the recording goroutine and writes one final snapshot, so a
-// graceful shutdown records the state at the moment of exit.
+// graceful shutdown records the state at the moment of exit. A nil Recorder
+// (one never started) does nothing.
 func (r *Recorder) Stop() {
+	if r == nil {
+		return
+	}
 	r.stopOnce.Do(func() {
 		close(r.stop)
 		<-r.finished

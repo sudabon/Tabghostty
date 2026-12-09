@@ -37,6 +37,13 @@ type Manager struct {
 	onDrop   func(string)
 	stopFB   chan struct{}
 	engine   *agentdetect.Engine
+
+	// resumeSched runs the resume record grace periods; nil means real
+	// timers. resumeSub follows the engine's identity changes.
+	// Tabghostty: add-precise-agent-resume.
+	resumeSched agentdetect.Scheduler
+	resumeSub   func()
+	closeOnce   sync.Once
 }
 
 func NewManager(cfg *config.Store, logger *log.Logger) *Manager {
@@ -47,6 +54,7 @@ func NewManager(cfg *config.Store, logger *log.Logger) *Manager {
 		stopFB:   make(chan struct{}),
 		engine:   newAgentEngine(cfg, logger),
 	}
+	m.resumeSub = m.subscribeResume(m.engine)
 	go m.fallbackLoop()
 	return m
 }
@@ -72,15 +80,27 @@ func (m *Manager) hooks() (func(), func(*Session, []byte), func(*Session, osc.Ev
 	return m.onChange, m.onOutput, m.onEvent, m.onExit
 }
 
+// Close closes every session and stops the manager's background work.
+// Calling it again does nothing, so a shutdown path and a deferred cleanup can
+// both call it (Tabghostty: add-precise-agent-resume).
 func (m *Manager) Close() {
+	m.closeOnce.Do(m.close)
+}
+
+func (m *Manager) close() {
 	close(m.stopFB)
 	m.mu.Lock()
+	resumeSub := m.resumeSub
+	m.resumeSub = nil
 	list := make([]*Session, 0, len(m.sessions))
 	for _, s := range m.sessions {
 		list = append(list, s)
 	}
 	eng := m.engine
 	m.mu.Unlock()
+	if resumeSub != nil {
+		resumeSub()
+	}
 	for _, s := range list {
 		if eng != nil {
 			eng.Close(s.ID)
@@ -183,8 +203,13 @@ func (m *Manager) Create(cwd string) (*Session, error) {
 			st := m.cfg.Get().State
 			return st.Enabled && st.ProgramStatus
 		},
+		OnProgramResume: m.checkProgramResume,
 		OnEvent: func(sess *Session, ev osc.Event) {
 			m.observeEvent(sess, ev)
+			if ev.Kind == osc.EventProgramResume {
+				// The body carries the report's MAC; it goes no further.
+				return
+			}
 			_, _, onEvent, _ := m.hooks()
 			if onEvent != nil {
 				onEvent(sess, ev)
@@ -402,6 +427,8 @@ func (m *Manager) handleExit(s *Session) {
 	// Tabghostty: add-program-status. dropDetector below removes the agent
 	// state with it, so an old done is not shown on an exited tab.
 	s.ProgramStatus().OnExit()
+	// Tabghostty: add-precise-agent-resume. No report can arrive any more.
+	s.stopResume()
 	cfg := m.cfg.Get()
 	if shouldCloseTab(s.Info(), cfg.CloseTabOnCleanExit) {
 		_ = m.Delete(s.ID)
@@ -446,6 +473,8 @@ func (m *Manager) pollFallback() {
 			continue
 		}
 		m.observeForeground(s)
+		// Tabghostty: add-precise-agent-resume design D7.
+		m.checkResumeOwners(s)
 
 		running, name := foregroundInfo(s)
 		before := info.State
