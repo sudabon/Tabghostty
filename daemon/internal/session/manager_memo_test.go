@@ -176,3 +176,46 @@ func TestRestartCopiesNotificationMute(t *testing.T) {
 		t.Fatal("restarted session should stay muted")
 	}
 }
+
+// Tabghostty: restore-all-tabs — a restored tab comes back with the mute it was
+// recorded with.
+func TestCreateRestoredAppliesTheRecordedMute(t *testing.T) {
+	m := testManager(t)
+	defer m.Close()
+
+	muted, err := m.CreateRestored(t.TempDir(), "CI watch", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info := muted.Info(); !info.NotificationsMuted || info.Memo != "CI watch" {
+		t.Fatalf("info = memo %q muted %v, want CI watch / true", info.Memo, info.NotificationsMuted)
+	}
+
+	unmuted, err := m.CreateRestored(t.TempDir(), "", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if unmuted.Info().NotificationsMuted {
+		t.Fatal("tab restored without a recorded mute came back muted")
+	}
+}
+
+// The memo and the mute are applied separately, so a memo the session rejects
+// does not cost the tab its mute.
+func TestCreateRestoredMutesEvenWhenTheMemoIsRejected(t *testing.T) {
+	m := testManager(t)
+	defer m.Close()
+
+	tooLong := strings.Repeat("あ", MaxMemoRunes+1)
+	s, err := m.CreateRestored(t.TempDir(), tooLong, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	info := s.Info()
+	if info.Memo != "" {
+		t.Fatalf("memo = %q, want the over-limit memo rejected", info.Memo)
+	}
+	if !info.NotificationsMuted {
+		t.Fatal("mute was lost along with the rejected memo")
+	}
+}

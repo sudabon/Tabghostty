@@ -130,24 +130,30 @@ public struct StateSettings: Equatable, Sendable {
     }
 }
 
-/// 設定画面の「一般」カテゴリの設定（`shell` と `restore.enabled`）。
+/// 設定画面の「一般」カテゴリの設定（`shell`、`restore.enabled`、`restore.shell_tabs`）。
 public struct GeneralSettings: Equatable, Sendable {
     public static let defaultShell = "/bin/zsh"
 
     /// `shell`（新しいタブで起動するシェル）。
     public var shell = GeneralSettings.defaultShell
-    /// `restore.enabled`（エージェントのタブを次回の起動で開き直す。既定は true）。
+    /// `restore.enabled`（デーモンの停止時に開いていたタブを次回の起動で開き直す。既定は true）。
     public var restoreEnabled = true
+    /// `restore.shell_tabs`（エージェント以外のタブもシェルとして開き直す。デーモンの既定は true。restore-all-tabs）。
+    /// デーモンがキーを返さなければ nil（シェルのタブを復元できない古いデーモン）。
+    /// 既定値を入れないのは、古いデーモンが知らないキーを保存せず、送っても値が戻ってしまうため。
+    public var restoreShellTabs: Bool?
 
-    public init(shell: String = GeneralSettings.defaultShell, restoreEnabled: Bool = true) {
+    public init(shell: String = GeneralSettings.defaultShell, restoreEnabled: Bool = true, restoreShellTabs: Bool? = nil) {
         self.shell = shell
         self.restoreEnabled = restoreEnabled
+        self.restoreShellTabs = restoreShellTabs
     }
 
     init(json: [String: Any]) {
         if let value = json["shell"] as? String, !value.isEmpty { shell = value }
-        if let restore = json["restore"] as? [String: Any], let value = DisplaySettings.bool(restore["enabled"]) {
-            restoreEnabled = value
+        if let restore = json["restore"] as? [String: Any] {
+            if let value = DisplaySettings.bool(restore["enabled"]) { restoreEnabled = value }
+            restoreShellTabs = DisplaySettings.bool(restore["shell_tabs"])
         }
     }
 }
@@ -283,9 +289,17 @@ public struct ConfigPatch: Equatable, Sendable, Encodable {
 
     public struct Restore: Equatable, Sendable, Encodable {
         public var enabled: Bool?
+        /// `shell_tabs`（restore-all-tabs）。
+        public var shellTabs: Bool?
 
-        public init(enabled: Bool? = nil) {
+        public init(enabled: Bool? = nil, shellTabs: Bool? = nil) {
             self.enabled = enabled
+            self.shellTabs = shellTabs
+        }
+
+        enum CodingKeys: String, CodingKey {
+            case enabled
+            case shellTabs = "shell_tabs"
         }
     }
 
@@ -362,6 +376,7 @@ public struct ConfigPatch: Equatable, Sendable, Encodable {
             if state.manifestDir != nil { keys.insert(.stateManifestDir) }
         }
         if restore?.enabled != nil { keys.insert(.restoreEnabled) }
+        if restore?.shellTabs != nil { keys.insert(.restoreShellTabs) }
         return keys
     }
 
@@ -388,5 +403,6 @@ public struct ConfigPatch: Equatable, Sendable, Encodable {
             if let value = state.manifestDir { settings.state.manifestDir = value }
         }
         if let value = restore?.enabled { settings.general.restoreEnabled = value }
+        if let value = restore?.shellTabs { settings.general.restoreShellTabs = value }
     }
 }

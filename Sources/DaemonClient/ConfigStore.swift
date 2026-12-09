@@ -28,6 +28,8 @@ public enum ConfigKey: String, CaseIterable, Sendable {
     case stateManifestDir
     case shell
     case restoreEnabled
+    /// `restore.shell_tabs`（restore-all-tabs）。
+    case restoreShellTabs
 
     /// 2 つの設定で、このキーの値が同じか。
     public func isEqual(_ a: ClientSettings, _ b: ClientSettings) -> Bool {
@@ -80,6 +82,7 @@ public enum ConfigKey: String, CaseIterable, Sendable {
         case .stateManifestDir: Accessor(\.state.manifestDir)
         case .shell: Accessor(\.general.shell)
         case .restoreEnabled: Accessor(\.general.restoreEnabled)
+        case .restoreShellTabs: Accessor(\.general.restoreShellTabs)
         }
     }
 }
