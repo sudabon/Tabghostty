@@ -1,0 +1,222 @@
+# session-restore Specification
+
+## Purpose
+The bundled daemon records the tabs that are open while it runs and, on its next start, brings them back. This capability covers the on-disk restore snapshot (`restore.json`), what is recorded and when, and how a recorded entry is turned into a restored tab.
+
+## Requirements
+
+### Requirement: Snapshot file storage
+
+The daemon SHALL keep the restore snapshot in `restore.json` in its support directory (`~/Library/Application Support/Tabghostty`), creating the directory when it is missing. The file SHALL be readable and writable by its owner only (mode `0600`), because entries can hold an agent's command-line flags in plain text. Every write SHALL replace the file atomically: a reader SHALL see either the whole previous snapshot or the whole new one, never a partial file, and a write SHALL leave no temporary files behind in the directory.
+
+#### Scenario: Owner-only permissions
+
+- **WHEN** the daemon writes `restore.json`
+- **THEN** the file's permissions are `0600`
+
+#### Scenario: Concurrent reader
+
+- **WHEN** the snapshot is read while the daemon is replacing it
+- **THEN** the read returns either the complete previous snapshot or the complete new one
+
+#### Scenario: Missing support directory
+
+- **WHEN** the daemon writes the snapshot and its support directory does not exist
+- **THEN** the directory is created, `restore.json` is written, and no temporary file remains next to it
+
+### Requirement: Snapshot format version
+
+The snapshot SHALL be a JSON object with `version`, `updated_at`, and `sessions` (the list of entries). The daemon SHALL always write `version: 2`. When reading, the daemon SHALL accept version `1` and version `2`. Each entry of a version `1` snapshot SHALL be read as kind `agent` with no `argv`, no `resume_source`, and `notifications_muted` false, whatever the file contains for those keys. A snapshot whose version is anything else (including a missing version), a missing file, an unreadable file, and unparsable JSON SHALL each be treated as an empty snapshot: the daemon SHALL log the reason and SHALL continue starting up.
+
+#### Scenario: Written as version 2
+
+- **WHEN** the daemon writes the snapshot
+- **THEN** the file's `version` is `2`
+
+#### Scenario: First start after an update reads version 1
+
+- **WHEN** `restore.json` was written by an earlier daemon with `version: 1` and one entry for `claude` at an existing directory `/Users/me/proj`, recorded within `restore.max_age_hours`, and the updated daemon starts with restore enabled and no sessions
+- **THEN** a tab is created at `/Users/me/proj` and `claude --continue` is run in it, and the next time the daemon writes the snapshot it writes `version: 2`
+
+#### Scenario: Version 1 entries are agent entries
+
+- **WHEN** a `version: 1` snapshot's entry contains an `argv` or a `kind` key
+- **THEN** the entry is read as kind `agent` with no `argv`, and that `argv` is never typed into a tab
+
+#### Scenario: Unknown version
+
+- **WHEN** `restore.json` has `version: 3`, or has no `version`
+- **THEN** the daemon logs that the snapshot's version is not supported, restores no tabs from it, and starts normally
+
+#### Scenario: Unusable file
+
+- **WHEN** `restore.json` is missing, or contains truncated or invalid JSON
+- **THEN** the daemon logs the reason, restores no tabs, and starts normally
+
+### Requirement: Snapshot entry fields
+
+Each entry SHALL carry `order` (the tab's position), `cwd` (the tab's working directory), `memo` (the tab's memo), `agent` (the detected agent ID), and `seen_at` (the time of the recording that wrote the entry). An entry MAY also carry the following optional fields, each of which SHALL be omitted from the file when it is empty or false:
+
+- `kind`: the kind of tab the entry describes. `agent` is a coding-agent tab. An entry without `kind` SHALL be read as kind `agent`.
+- `argv`: a resume command recorded as an argument list.
+- `resume_source`: where `argv` was obtained.
+- `notifications_muted`: whether the tab's notifications were muted.
+
+Writing a snapshot and reading it back SHALL return every field of every entry unchanged.
+
+#### Scenario: Round trip
+
+- **WHEN** the daemon writes an entry with `order`, `cwd`, `memo`, `agent`, `seen_at`, `kind: "agent"`, `argv: ["claude", "--resume", "0f1c"]`, `resume_source`, and `notifications_muted: true`, then reads the snapshot
+- **THEN** the entry read back has the same values for all nine fields
+
+#### Scenario: Optional fields left out
+
+- **WHEN** the daemon writes an entry with no `argv`, no `resume_source`, and `notifications_muted` false
+- **THEN** the entry in the file has no `argv`, `resume_source`, or `notifications_muted` key
+
+#### Scenario: Entry without kind
+
+- **WHEN** a `version: 2` snapshot contains an entry with no `kind`
+- **THEN** the entry is read as kind `agent`
+
+### Requirement: Recording agent tabs
+
+The daemon SHALL record, as an entry of kind `agent`, each live tab that has a detected agent whose resume command resolves (see "Resume command resolution") and a non-empty working directory. The entry SHALL carry the tab's order, working directory, memo, and agent ID, and the time of the recording as `seen_at`. A tab with an empty working directory SHALL NOT be recorded.
+
+#### Scenario: Agent tabs recorded
+
+- **WHEN** a `claude` tab at `/a` with memo `one` and a `codex` tab at `/d` are open and the daemon records
+- **THEN** the snapshot has an entry of kind `agent` for each, carrying that tab's order, directory, memo, and agent
+
+#### Scenario: Agent without a resume command
+
+- **WHEN** a tab's detected agent is `generic`, which has no resume command, or is an agent whose resume command `restore.commands` sets to an empty string
+- **THEN** the snapshot has no `agent` entry for that tab
+
+#### Scenario: No working directory
+
+- **WHEN** a `claude` tab has an empty working directory
+- **THEN** the snapshot has no entry for that tab
+
+### Requirement: Snapshot follows live tabs
+
+While running, the daemon SHALL compare the entries it would record against the entries it last wrote every 5 seconds, and SHALL write the snapshot only when they differ, ignoring `seen_at`. The first comparison after the daemon starts SHALL always write, so a snapshot left by the previous run that no longer matches the live tabs is replaced, even by an empty one. When the daemon shuts down gracefully, it SHALL make one final comparison while its sessions are still alive. A failed write SHALL be logged and retried at the next comparison.
+
+#### Scenario: Nothing changed
+
+- **WHEN** the recorded tabs are unchanged between two comparisons
+- **THEN** the daemon does not rewrite `restore.json`
+
+#### Scenario: Last tab closed
+
+- **WHEN** the only open tab, a recorded `claude` tab, is closed
+- **THEN** at the next comparison the snapshot is rewritten with no entries
+
+#### Scenario: Change just before shutdown
+
+- **WHEN** a recordable tab appears and the daemon is stopped gracefully before the next periodic comparison
+- **THEN** the snapshot written at shutdown includes that tab
+
+### Requirement: Restore on daemon start
+
+When the daemon starts with `restore.enabled` true and no existing sessions, it SHALL read the snapshot and recreate the restorable entries as tabs before it starts accepting client connections. When any session already exists, the daemon SHALL log that restore was skipped and SHALL create no tabs. When `restore.enabled` is false, the daemon SHALL create no tabs. Reading the snapshot SHALL NOT remove or rewrite it. A tab that fails to be created SHALL be logged and SHALL NOT stop the remaining entries from being restored.
+
+#### Scenario: Restore before clients attach
+
+- **WHEN** the daemon starts with restore enabled, no sessions, and a snapshot with two restorable entries
+- **THEN** both tabs exist by the time the first client connects
+
+#### Scenario: Sessions already exist
+
+- **WHEN** the daemon starts and a session already exists
+- **THEN** no tab is created from the snapshot and the log says restore was skipped because sessions exist
+
+#### Scenario: Restore disabled
+
+- **WHEN** the daemon starts with `restore.enabled: false`
+- **THEN** no tab is created from the snapshot, and the restore pass leaves `restore.json` as it was
+
+#### Scenario: One tab fails to start
+
+- **WHEN** creating the tab for the first of two restorable entries fails
+- **THEN** the failure is logged and the second tab is still created
+
+### Requirement: Resume command resolution
+
+The daemon SHALL resolve an agent's resume command from the built-in table (`claude` → `claude --continue`, `codex` → `codex resume --last`, `cursor-agent` → `cursor-agent resume`) and `restore.commands`. A `restore.commands` entry SHALL take precedence over the built-in command, and MAY name an agent that has no built-in command. A `restore.commands` entry that is empty or whitespace-only SHALL disable restore for that agent. A command containing a line break or longer than 512 characters SHALL NOT resolve. An agent with neither a built-in command nor a `restore.commands` entry SHALL NOT resolve. Agent detection manifests SHALL NOT supply resume commands.
+
+#### Scenario: Override wins
+
+- **WHEN** `restore.commands` maps `claude` to `claude --continue --model opus`
+- **THEN** a restored `claude` tab runs `claude --continue --model opus`
+
+#### Scenario: Agent disabled by configuration
+
+- **WHEN** `restore.commands` maps `codex` to an empty string
+- **THEN** `codex` does not resolve, and a `codex` entry is skipped with a log saying its resume command is disabled
+
+#### Scenario: Unmapped agent
+
+- **WHEN** an entry's agent is `generic` and `restore.commands` has no entry for it
+- **THEN** the entry is skipped with a log saying the agent has no resume command
+
+### Requirement: Restoring agent entries
+
+The daemon SHALL consider entries in ascending `order`. For each entry of kind `agent` that is not restored from its `argv` (see "Recorded argv requires a trust check"), the daemon SHALL create a tab at the entry's working directory with the entry's memo and SHALL type the agent's resolved resume command into it. The daemon SHALL skip such an entry, logging the reason, when its agent's resume command does not resolve, when its working directory no longer exists, when `restore.max_age_hours` is greater than zero and the entry's `seen_at` is older than that many hours, or when the number of agent entries already restored in this pass has reached `restore.max_sessions`. Skipped entries SHALL NOT count toward `restore.max_sessions`.
+
+#### Scenario: Recorded order and memo
+
+- **WHEN** the snapshot has a `codex` entry with `order: 1` before a `claude` entry with `order: 0` and memo `レビュー`
+- **THEN** the `claude` tab is created first with memo `レビュー` and runs `claude --continue`, then the `codex` tab runs `codex resume --last`
+
+#### Scenario: Directory gone
+
+- **WHEN** an agent entry's working directory no longer exists
+- **THEN** the entry is skipped and the log names the directory
+
+#### Scenario: Entry too old
+
+- **WHEN** `restore.max_age_hours` is 72 and an agent entry's `seen_at` is 80 hours ago
+- **THEN** the entry is skipped with a log saying it is older than the limit
+
+#### Scenario: Age check disabled
+
+- **WHEN** `restore.max_age_hours` is 0 and an agent entry's `seen_at` is a year ago
+- **THEN** the entry is restored
+
+#### Scenario: Session cap
+
+- **WHEN** `restore.max_sessions` is 2 and the snapshot has three restorable agent entries
+- **THEN** the first two by `order` are restored and the third is skipped with a log saying the limit was reached
+
+### Requirement: Same agent in the same directory runs once
+
+Among agent entries restored with the resolved resume command, only the first entry, by `order`, for each pair of agent ID and working directory SHALL run the command. Every later entry for the same pair SHALL receive the same command on its input line without a newline, so it is not run until the user presses Enter, because the resolved commands resume the most recent conversation in the directory and running two of them would open the same conversation twice. Entries that differ in agent or in working directory SHALL each run their command.
+
+#### Scenario: Two claude tabs in one directory
+
+- **WHEN** two `claude` entries share the working directory `/Users/me/proj`
+- **THEN** the first tab runs `claude --continue`, and the second shows `claude --continue` on its input line without running it
+
+#### Scenario: Different agents in one directory
+
+- **WHEN** a `claude` entry and a `codex` entry share a working directory
+- **THEN** both tabs run their commands
+
+### Requirement: Recorded argv requires a trust check
+
+The daemon SHALL NOT type an entry's `argv` into a restored tab unless an explicit trust check for recorded resume commands accepts that `argv`. An agent entry whose `argv` is absent, or is not accepted by such a check, SHALL be restored as described in "Restoring agent entries" with its agent's resolved resume command.
+
+#### Scenario: Untrusted argv falls back
+
+- **WHEN** a `version: 2` snapshot has a `claude` entry with `argv: ["claude", "--resume", "0f1c"]` and no trust check accepts it
+- **THEN** the restored tab runs `claude --continue` and the recorded `argv` is not typed into it
+
+### Requirement: Entries of an unrestorable kind are skipped
+
+The daemon SHALL skip, logging the entry's kind as the reason, every entry whose `kind` names a kind of tab that this capability does not define how to restore, and SHALL restore the other entries as usual.
+
+#### Scenario: Unknown kind
+
+- **WHEN** the snapshot has an entry with `kind: "pane"` followed by a restorable `claude` entry
+- **THEN** the `pane` entry is skipped with a log naming its kind, and the `claude` tab is restored
