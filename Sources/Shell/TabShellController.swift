@@ -42,6 +42,12 @@ public final class TabShellController {
     private var listGenerationAtDisconnect: Int?
     private var memoEditor: MemoEditorSheet?
     private var windowObservers: [NSObjectProtocol] = []
+    /// 開いている対応待ちのポップオーバー（spec: attention-switcher）。
+    private var attentionPopover: NSPopover?
+    private var attentionController: AttentionPopoverController?
+    private var attentionPopoverObserver: NSObjectProtocol?
+    /// 開いている間、経過時間を進めるために 1 秒ごとに行を作り直す。
+    private var attentionTimer: Timer?
     private var didReportSessionsReady = false
 
     /// タブが 0 件になり、`quit_when_no_tabs` が有効（アプリを終了する。デーモンは残す）。
@@ -111,6 +117,8 @@ public final class TabShellController {
 
     isolated deinit {
         windowObservers.forEach(NotificationCenter.default.removeObserver)
+        attentionPopoverObserver.map(NotificationCenter.default.removeObserver)
+        attentionTimer?.invalidate()
     }
 
     private func wire() {
@@ -199,6 +207,8 @@ public final class TabShellController {
 
     private func applyChromePalette() {
         sidebar.palette = palette
+        attentionController?.palette = palette
+        attentionPopover?.appearance = palette.appearance
         terminalArea.palette = palette
         splitViewController.applyPalette(palette)
         terminalView.dropHighlightColor = palette.accent.nsColor
@@ -230,7 +240,7 @@ public final class TabShellController {
     var activeMemoEditor: MemoEditorSheet? { memoEditor }
 
     /// メモの編集シートや確認のシートを開いている。
-    private var isModalOpen: Bool {
+    public var isModalOpen: Bool {
         memoEditor != nil || terminalView.window?.attachedSheet != nil
     }
 
@@ -254,6 +264,7 @@ public final class TabShellController {
         let store = coordinator.store
         sidebar.update(sessions: store.sessions, activeID: store.activeSessionID, unread: unread.unreadIDs, seenDone: seenDone.seenIDs)
         dockBadge.update(count: unread.count)
+        refreshAttentionPopover()
     }
 
     /// デーモンとの接続が切れた / つながった。
@@ -434,8 +445,121 @@ public final class TabShellController {
             if index >= 0 {
                 select(sessions[index].id)
             }
+        case .attention:
+            selectFirstAttentionTab()
         case .none, .arm, .cancel:
             break
+        }
+    }
+
+    // MARK: - 対応待ちのタブ（spec: attention-switcher）
+
+    /// 対応待ちの順序。今の一覧と未読の集合から、使うたびに求める。
+    public func attentionOrder() -> [AttentionEntry] {
+        let store = coordinator.store
+        return Attention.order(sessions: store.sessions, unread: unread.unreadIDs, activeID: store.activeSessionID)
+    }
+
+    /// 対応待ちの先頭のタブへ移る（コードの `attention`。ポップオーバーは開かない）。対象が無ければ何もしない。
+    public func selectFirstAttentionTab() {
+        guard let first = attentionOrder().first else { return }
+        select(first.sessionID)
+    }
+
+    /// 対応待ちのポップオーバーを開いている。
+    public var isAttentionPopoverShown: Bool { attentionController != nil }
+
+    /// 開いているポップオーバーの中身（テスト用）。
+    var activeAttentionPopover: AttentionPopoverController? { attentionController }
+
+    /// 対応待ちのポップオーバーを開く。開いていれば閉じる（メニューの「対応待ちのタブ…」）。
+    public func toggleAttentionPopover() {
+        if isAttentionPopoverShown {
+            closeAttentionPopover()
+        } else {
+            showAttentionPopover()
+        }
+    }
+
+    /// 端末の領域の上端中央に出す（サイドバーを隠していても出せる。design D5）。
+    private func showAttentionPopover() {
+        let anchor = terminalArea.view
+        guard let window = anchor.window, !isModalOpen else { return }
+        chord.cancel()
+        // 設定画面など、ほかのウィンドウが前面にあっても、メインウィンドウの上に出す。
+        if !window.isKeyWindow, window.isVisible {
+            window.makeKeyAndOrderFront(nil)
+        }
+        let controller = AttentionPopoverController(palette: palette)
+        controller.maxHeight = max(anchor.bounds.height - 48, 0)
+        controller.onChoose = { [weak self] id in self?.chooseAttentionTab(id) }
+        controller.onClose = { [weak self] in self?.closeAttentionPopover() }
+        controller.setRows(attentionRows())
+        attentionController = controller
+
+        let popover = NSPopover()
+        popover.behavior = .transient
+        popover.appearance = palette.appearance
+        popover.contentViewController = controller
+        attentionPopover = popover
+        // 外をクリックして閉じたときも、後片付けをする。
+        attentionPopoverObserver = NotificationCenter.default.addObserver(
+            forName: NSPopover.didCloseNotification, object: popover, queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated { self?.attentionPopoverDidClose(popover) }
+        }
+        let bounds = anchor.bounds
+        let top = anchor.isFlipped ? bounds.minY : bounds.maxY - 1
+        popover.show(
+            relativeTo: NSRect(x: bounds.midX - 1, y: top, width: 2, height: 1),
+            of: anchor,
+            preferredEdge: anchor.isFlipped ? .maxY : .minY
+        )
+        controller.view.window?.makeFirstResponder(controller.keyResponder)
+
+        let timer = Timer(timeInterval: 1, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated { self?.refreshAttentionPopover() }
+        }
+        RunLoop.main.add(timer, forMode: .common)
+        attentionTimer = timer
+    }
+
+    /// ポップオーバーを閉じる（タブは変えない）。端末にフォーカスを戻す。
+    public func closeAttentionPopover() {
+        guard let popover = attentionPopover else { return }
+        popover.close()
+        // `close()` は通知を送るが、表示していなかった（ウィンドウが画面に無い）ときにも片付ける。
+        attentionPopoverDidClose(popover)
+        focusTerminal()
+    }
+
+    private func attentionPopoverDidClose(_ popover: NSPopover) {
+        guard popover === attentionPopover else { return }
+        attentionPopoverObserver.map(NotificationCenter.default.removeObserver)
+        attentionPopoverObserver = nil
+        attentionTimer?.invalidate()
+        attentionTimer = nil
+        attentionPopover = nil
+        attentionController = nil
+    }
+
+    /// ポップオーバーで選んだ: サイドバーで選んだのと同じにして（アクティブにし、未読を消し、端末にフォーカス）、閉じる。
+    private func chooseAttentionTab(_ id: String) {
+        closeAttentionPopover()
+        select(id)
+    }
+
+    /// 開いている間、一覧・未読の変化と 1 秒ごとに行を作り直す（選択は ID で引き継ぐ）。
+    private func refreshAttentionPopover() {
+        guard let attentionController else { return }
+        attentionController.setRows(attentionRows())
+    }
+
+    /// 今の対応待ちの順序の行。
+    func attentionRows(now: Date = Date()) -> [AttentionRowModel] {
+        let byID = Dictionary(coordinator.store.sessions.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        return attentionOrder().enumerated().compactMap { index, entry in
+            byID[entry.sessionID].map { AttentionRowModel(entry: entry, session: $0, position: index + 1, now: now) }
         }
     }
 

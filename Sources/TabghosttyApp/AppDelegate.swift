@@ -325,8 +325,17 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValid
         shell?.toggleSidebar()
     }
 
+    /// 対応待ちのポップオーバーを開く・閉じる（spec: keyboard-shortcuts「Attention switcher shortcut」）。
+    @objc public func toggleAttentionSwitcher(_ sender: Any?) {
+        shell?.toggleAttentionPopover()
+    }
+
     public func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
         switch menuItem.action {
+        case #selector(toggleAttentionSwitcher(_:)):
+            // 起動中・起動失敗の画面と、メモの編集シート・確認のシートを開いている間は押せない。
+            guard let shell else { return false }
+            return !shell.isModalOpen
         case #selector(newTab(_:)), #selector(toggleTabSidebar(_:)), #selector(openSettings(_:)):
             return shell != nil
         case #selector(selectTabFromMenu(_:)):
@@ -343,6 +352,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValid
     func newTab(_ sender: Any?)
     func selectTabFromMenu(_ sender: Any?)
     func toggleTabSidebar(_ sender: Any?)
+    func toggleAttentionSwitcher(_ sender: Any?)
     func openSettings(_ sender: Any?)
 }
 
@@ -404,12 +414,14 @@ enum AppMenu {
         return fileItem
     }
 
-    /// View メニュー（サイドバーの表示・非表示。キー等価物なし）。
+    /// View メニュー（サイドバーの表示・非表示はキー等価物なし。対応待ちのタブは Command-.）。
     static func makeViewItem() -> NSMenuItem {
         let viewItem = NSMenuItem()
         let viewMenu = NSMenu(title: "View")
         viewItem.submenu = viewMenu
         viewMenu.addItem(withTitle: "サイドバーを表示/隠す", action: #selector(TabMenuActions.toggleTabSidebar(_:)), keyEquivalent: "")
+        // spec: keyboard-shortcuts「Attention switcher shortcut」。セッションには何も送らない（Command 付きのキーは端末に送らない）。
+        viewMenu.addItem(withTitle: "対応待ちのタブ…", action: #selector(TabMenuActions.toggleAttentionSwitcher(_:)), keyEquivalent: ".")
         return viewItem
     }
 

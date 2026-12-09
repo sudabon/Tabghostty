@@ -68,6 +68,18 @@ import TerminalUI
         #expect(toggle.action == #selector(TabMenuActions.toggleTabSidebar(_:)))
     }
 
+    // spec: keyboard-shortcuts「Attention switcher shortcut」— View メニューの「対応待ちのタブ…」（Command-.）。接続する前は押せない。
+    @Test func viewMenuOpensTheAttentionSwitcherWithCommandPeriod() throws {
+        let menu = AppMenu.make()
+        let view = try #require(menu.items.compactMap(\.submenu).first { $0.title == "View" })
+        let item = try #require(view.items.first { $0.title == "対応待ちのタブ…" })
+        #expect(item.keyEquivalent == ".")
+        #expect(item.keyEquivalentModifierMask == .command)
+        #expect(item.action == #selector(TabMenuActions.toggleAttentionSwitcher(_:)))
+        #expect(item.target == nil)
+        #expect(!AppDelegate().validateMenuItem(item))
+    }
+
     // spec: settings-window「Settings window layout」— Command-, で設定画面を開く。接続する前は押せない。
     @Test func appMenuOpensSettingsWithCommandComma() throws {
         let menu = AppMenu.make()

@@ -62,7 +62,7 @@ public enum SettingsRules {
     public static func message(for issue: BindingIssue) -> String {
         switch issue {
         case .prefixNoModifier: "プレフィックスキーには修飾キー（Ctrl / Alt / Shift / Cmd）が必要です"
-        case .duplicateActionKey: "移動キーとサイドバー開閉キーに同じキーは使えません"
+        case .duplicateActionKey: "移動・サイドバー開閉・対応待ちのキーに同じキーは使えません"
         case .escape: "Escape は割り当てできません"
         case .unparsable: "このキーは割り当てできません"
         case .reserved: "既存のショートカット（Cmd+1〜9 / Cmd+N / Cmd+C / Cmd+V）と衝突しています"

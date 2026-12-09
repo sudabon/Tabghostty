@@ -105,7 +105,7 @@ import Testing
         #expect(try json(ConfigPatch(restore: .init(enabled: false))) == #"{"restore":{"enabled":false}}"#)
         #expect(try json(ConfigPatch(shell: "/bin/bash", shiftEnterNewline: false)) == #"{"shell":"\/bin\/bash","shift_enter_newline":false}"#)
         #expect(try json(ConfigPatch(keyBindings: KeyBindings(enabled: true, prefix: "ctrl+k"))) ==
-            #"{"key_bindings":{"enabled":true,"next_tab":"n","prefix":"ctrl+k","prev_tab":"p","toggle_sidebar":"j"}}"#)
+            #"{"key_bindings":{"attention":"a","enabled":true,"next_tab":"n","prefix":"ctrl+k","prev_tab":"p","toggle_sidebar":"j"}}"#)
     }
 
     @Test func configPatchKeysAndOptimisticApply() {
@@ -175,5 +175,56 @@ import Testing
         var settings = ClientSettings(json: ["state": ["notify_on_done": false]])
         patch.apply(to: &settings)
         #expect(settings.state.notifyOnDone)
+    }
+}
+
+/// `key_bindings.attention` の読み書き（add-attention-switcher tasks 4.4。keyboard-shortcuts「Key binding notation and validation」）。
+@Suite struct AttentionKeySettingTests {
+    private func bindings(_ json: [String: Any]) -> KeyBindings {
+        ClientSettings(json: ["key_bindings": json]).tabs.keyBindings
+    }
+
+    @Test func defaultIsA() {
+        #expect(KeyBindings().attention == "a")
+        #expect(KeyBindings.default.attention == "a")
+        #expect(ClientSettings(json: [:]).tabs.keyBindings.attention == "a")
+    }
+
+    @Test func reportedValueIsRead() {
+        #expect(bindings(["attention": "b"]).attention == "b")
+        #expect(bindings(["attention": "ctrl+a"]).attention == "ctrl+a")
+    }
+
+    // Scenario: Daemon without attention — 古いデーモンは attention を返さないので、ほかの操作のキーが a でなければ a。
+    @Test func daemonWithoutAttentionUsesA() {
+        let old = bindings(["enabled": true, "prefix": "ctrl+j", "next_tab": "n", "prev_tab": "p", "toggle_sidebar": "j"])
+        #expect(old == KeyBindings(enabled: true, attention: "a"))
+        #expect(bindings(["attention": 3]).attention == "a")
+    }
+
+    // ほかの操作のキーが a なら、空（未割り当て）にして、設定全体を検証に通るままにする。
+    @Test func aAlreadyUsedLeavesTheAttentionKeyEmpty() {
+        #expect(bindings(["toggle_sidebar": "a"]).attention == "")
+        #expect(bindings(["next_tab": "a"]).attention == "")
+        #expect(bindings(["prev_tab": "a"]).attention == "")
+        #expect(bindings(["toggle_sidebar": "a", "attention": ""]).attention == "")
+        #expect(bindings(["toggle_sidebar": "a", "attention": "a"]).attention == "")
+    }
+
+    // 空、またはほかの操作のキーと同じなら、デーモンと同じく補う。
+    @Test func emptyOrClashingAttentionIsFilled() {
+        #expect(bindings(["attention": ""]).attention == "a")
+        #expect(bindings(["attention": "n"]).attention == "a")
+        #expect(bindings(["toggle_sidebar": "b", "attention": "b"]).attention == "a")
+    }
+
+    @Test func patchSendsTheAttentionKey() throws {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys]
+        let data = try encoder.encode(ConfigPatch(keyBindings: KeyBindings(enabled: true, attention: "b")))
+        #expect(String(decoding: data, as: UTF8.self) ==
+            #"{"key_bindings":{"attention":"b","enabled":true,"next_tab":"n","prefix":"ctrl+j","prev_tab":"p","toggle_sidebar":"j"}}"#)
+        let empty = try encoder.encode(ConfigPatch(keyBindings: KeyBindings(toggleSidebar: "a", attention: "")))
+        #expect(String(decoding: empty, as: UTF8.self).contains(#""attention":"""#))
     }
 }

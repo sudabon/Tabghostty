@@ -19,6 +19,8 @@ public enum ChordAction: Equatable, Sendable {
     case next
     case prev
     case toggleSidebar
+    /// 対応待ちの先頭のタブへ移る（add-attention-switcher）。
+    case attention
     /// 保留を取り消す（そのキーは端末に送らない）。
     case cancel
 }
@@ -136,19 +138,24 @@ public enum Keymap {
     }
 
     /// 設定を検証する（エラーの種類と判定の順序は Web 版と同じ）。問題が無ければ nil。
+    ///
+    /// `attention` は空なら未割り当てとして通し、空でなければほかの操作のキーと同じく検証する（add-attention-switcher）。
     public static func validate(_ bindings: KeyBindings) -> BindingIssue? {
         guard let prefix = parse(bindings.prefix),
               let next = parse(bindings.nextTab),
               let prev = parse(bindings.prevTab),
               let toggle = parse(bindings.toggleSidebar)
         else { return .unparsable }
-        if [prefix, next, prev, toggle].contains(where: { $0.key == "escape" }) { return .escape }
-        if prefix.modifiers.isEmpty { return .prefixNoModifier }
-        if bindings.nextTab == bindings.prevTab
-            || bindings.nextTab == bindings.toggleSidebar
-            || bindings.prevTab == bindings.toggleSidebar {
-            return .duplicateActionKey
+        var parsed = [prefix, next, prev, toggle]
+        var actionKeys = [bindings.nextTab, bindings.prevTab, bindings.toggleSidebar]
+        if !bindings.attention.isEmpty {
+            guard let attention = parse(bindings.attention) else { return .unparsable }
+            parsed.append(attention)
+            actionKeys.append(bindings.attention)
         }
+        if parsed.contains(where: { $0.key == "escape" }) { return .escape }
+        if prefix.modifiers.isEmpty { return .prefixNoModifier }
+        if Set(actionKeys).count != actionKeys.count { return .duplicateActionKey }
         if reservedPrefixes.contains(bindings.prefix) { return .reserved }
         return nil
     }
@@ -168,6 +175,7 @@ public enum Keymap {
         if spec == bindings.nextTab { return ChordResolution(pending: false, action: .next) }
         if spec == bindings.prevTab { return ChordResolution(pending: false, action: .prev) }
         if spec == bindings.toggleSidebar { return ChordResolution(pending: false, action: .toggleSidebar) }
+        if !bindings.attention.isEmpty, spec == bindings.attention { return ChordResolution(pending: false, action: .attention) }
         return ChordResolution(pending: false, action: .cancel)
     }
 
