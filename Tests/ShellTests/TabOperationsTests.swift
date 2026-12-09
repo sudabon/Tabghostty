@@ -467,4 +467,54 @@ import TerminalCore
         try await Task.sleep(for: .milliseconds(1000))
         #expect(!sidebar.isMemoTooltipVisible)
     }
+
+    // MARK: - add-attention-switcher 5.3 Control-J → A
+
+    private func agentTab(_ id: String, _ state: String, since: String = "") -> SessionInfo {
+        var info = session(id, state: "running")
+        info.agent = "claude"
+        info.agentState = state
+        info.agentStateSince = since
+        return info
+    }
+
+    // Scenario: Jump to the waiting tab — 最も長く待っている blocked のタブへ移る。ポップオーバーは開かず、キーは端末に届かない。
+    @Test func attentionChordSelectsTheLongestWaitingTab() async throws {
+        let harness = try ShellHarness(settings: TabSettings(keyBindings: KeyBindings(enabled: true)))
+        await harness.liveSessions([
+            agentTab("a", "idle"), agentTab("b", "working", since: "2026-12-09T10:00:00Z"),
+            agentTab("c", "blocked", since: "2026-12-09T10:05:00Z"), agentTab("d", "blocked", since: "2026-12-09T10:01:00Z"),
+        ])
+        harness.shell.unread.markUnread("c")
+        harness.sink.removeAll()
+
+        harness.terminalView.keyDown(with: harness.key("\n", keyCode: 0x26, ignoring: "j", flags: .control))
+        harness.terminalView.keyDown(with: harness.key("a", keyCode: 0x00))
+        #expect(harness.store.activeSessionID == "d")
+        #expect(!harness.shell.isAttentionPopoverShown)
+        #expect(harness.window.firstResponder === harness.terminalView)
+        // 次は c（d はアクティブなので並ばない）。選んだ c の未読は消える。
+        harness.terminalView.keyDown(with: harness.key("\n", keyCode: 0x26, ignoring: "j", flags: .control))
+        harness.terminalView.keyDown(with: harness.key("a", keyCode: 0x00))
+        #expect(harness.store.activeSessionID == "c")
+        #expect(!harness.shell.unread.contains("c"))
+        try await Task.sleep(for: .milliseconds(60))
+        #expect(harness.sink.inputBytes.isEmpty)
+    }
+
+    // Scenario: Nothing waiting — 対象が無ければアクティブなタブは変わらず、A も送らない。
+    @Test func attentionChordWithNothingWaitingKeepsTheActiveTab() async throws {
+        let harness = try ShellHarness(settings: TabSettings(keyBindings: KeyBindings(enabled: true)))
+        await harness.liveSessions([agentTab("a", "idle"), agentTab("b", "none"), agentTab("c", "blocked", since: "2026-12-09T10:01:00Z")])
+        harness.shell.select("c")
+        harness.sink.removeAll()
+
+        #expect(harness.shell.attentionOrder().isEmpty)
+        harness.terminalView.keyDown(with: harness.key("\n", keyCode: 0x26, ignoring: "j", flags: .control))
+        harness.terminalView.keyDown(with: harness.key("a", keyCode: 0x00))
+        #expect(harness.store.activeSessionID == "c")
+        #expect(!harness.shell.isAttentionPopoverShown)
+        try await Task.sleep(for: .milliseconds(60))
+        #expect(harness.sink.inputBytes.isEmpty)
+    }
 }

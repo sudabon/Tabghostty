@@ -104,6 +104,40 @@ import TerminalCore
         #expect(resolve(true, "j", .default) == ChordResolution(pending: false, action: .none))
     }
 
+    // add-attention-switcher tasks 5.1: `attention` の検証（keyboard-shortcuts「Key binding notation and validation」）。
+    @Test func validateChecksTheAttentionKey() {
+        func with(_ change: (inout KeyBindings) -> Void) -> KeyBindings {
+            var bindings = enabled
+            change(&bindings)
+            return bindings
+        }
+        // Scenario: Duplicate attention key
+        #expect(Keymap.validate(with { $0.attention = "n" }) == .duplicateActionKey)
+        #expect(Keymap.validate(with { $0.attention = "p" }) == .duplicateActionKey)
+        #expect(Keymap.validate(with { $0.attention = "j" }) == .duplicateActionKey)
+        #expect(Keymap.validate(with { $0.toggleSidebar = "a" }) == .duplicateActionKey)
+        // 空は未割り当てとして通る。
+        #expect(Keymap.validate(with { $0.attention = "" }) == nil)
+        #expect(Keymap.validate(with { $0.toggleSidebar = "a"; $0.attention = "" }) == nil)
+        #expect(Keymap.validate(with { $0.attention = "ctrl+a" }) == nil)
+        #expect(Keymap.validate(with { $0.attention = "Ctrl+A" }) == .unparsable)
+        #expect(Keymap.validate(with { $0.attention = "shift+ctrl+a" }) == .unparsable)
+        #expect(Keymap.validate(with { $0.attention = "escape" }) == .escape)
+    }
+
+    // add-attention-switcher tasks 5.1: 保留中に attention のキーなら `.attention`。空なら取り消し。
+    @Test func resolveHandlesTheAttentionKey() {
+        #expect(Keymap.resolve(pending: true, spec: "a", bindings: enabled) == ChordResolution(pending: false, action: .attention))
+        #expect(Keymap.resolve(pending: false, spec: "a", bindings: enabled) == ChordResolution(pending: false, action: .none))
+        var unassigned = enabled
+        unassigned.attention = ""
+        #expect(Keymap.resolve(pending: true, spec: "a", bindings: unassigned) == ChordResolution(pending: false, action: .cancel))
+        var custom = enabled
+        custom.attention = "b"
+        #expect(Keymap.resolve(pending: true, spec: "b", bindings: custom) == ChordResolution(pending: false, action: .attention))
+        #expect(Keymap.resolve(pending: true, spec: "a", bindings: custom) == ChordResolution(pending: false, action: .cancel))
+    }
+
     // neighbourTabIndex wraps and no-ops for a single or missing session
     @Test func neighbourTabIndexWrapsAndNoOpsForASingleOrMissingSession() {
         #expect(Keymap.neighbourTabIndex(count: 3, activeIndex: 2, direction: .next) == 0)

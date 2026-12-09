@@ -10,28 +10,46 @@ public struct KeyBindings: Equatable, Sendable, Encodable {
     public var nextTab = "n"
     public var prevTab = "p"
     public var toggleSidebar = "j"
+    /// 対応待ちの先頭のタブへ移るキー（add-attention-switcher）。空なら未割り当て。
+    public var attention = KeyBindings.defaultAttention
+
+    /// `attention` の既定のキー。
+    public static let defaultAttention = "a"
 
     public init(
         enabled: Bool = false,
         prefix: String = "ctrl+j",
         nextTab: String = "n",
         prevTab: String = "p",
-        toggleSidebar: String = "j"
+        toggleSidebar: String = "j",
+        attention: String = KeyBindings.defaultAttention
     ) {
         self.enabled = enabled
         self.prefix = prefix
         self.nextTab = nextTab
         self.prevTab = prevTab
         self.toggleSidebar = toggleSidebar
+        self.attention = attention
     }
 
-    /// JSON のオブジェクトから読む。空の文字列はデーモンと同じく既定値にする。
+    /// JSON のオブジェクトから読む。空の文字列はデーモンと同じく既定値にする（`attention` の空は未割り当て）。
+    /// `attention` は、デーモンと同じく補う（`attention` を返さない古いデーモンでも、設定全体が検証に通るようにする）。
     init(json: [String: Any]) {
         if let value = DisplaySettings.bool(json["enabled"]) { enabled = value }
         if let value = json["prefix"] as? String, !value.isEmpty { prefix = value }
         if let value = json["next_tab"] as? String, !value.isEmpty { nextTab = value }
         if let value = json["prev_tab"] as? String, !value.isEmpty { prevTab = value }
         if let value = json["toggle_sidebar"] as? String, !value.isEmpty { toggleSidebar = value }
+        if let value = json["attention"] as? String { attention = value }
+        fillAttention()
+    }
+
+    /// `attention` が空、またはほかの操作のキーと同じなら、`a` が空いていれば `a`、空いていなければ空にする
+    /// （spec: keyboard-shortcuts「Key binding notation and validation」。デーモンの `fillAttentionKey` と同じ）。
+    mutating func fillAttention() {
+        let others = [nextTab, prevTab, toggleSidebar]
+        guard attention.isEmpty || others.contains(attention) else { return }
+        attention = others.contains(Self.defaultAttention) ? "" : Self.defaultAttention
     }
 
     enum CodingKeys: String, CodingKey {
@@ -39,6 +57,7 @@ public struct KeyBindings: Equatable, Sendable, Encodable {
         case nextTab = "next_tab"
         case prevTab = "prev_tab"
         case toggleSidebar = "toggle_sidebar"
+        case attention
     }
 }
 

@@ -277,9 +277,9 @@ func TestPatchRejectsInvalidKeyBindings(t *testing.T) {
 		wantErr string
 	}{
 		{name: "prefix without modifier", patch: map[string]any{"prefix": "j"}},
-		{name: "equal next and prev", patch: map[string]any{"next_tab": "n", "prev_tab": "n"}, wantErr: "key_bindings.next_tab, prev_tab, and toggle_sidebar must differ"},
-		{name: "toggle equal to next", patch: map[string]any{"toggle_sidebar": "n"}, wantErr: "key_bindings.next_tab, prev_tab, and toggle_sidebar must differ"},
-		{name: "toggle equal to prev", patch: map[string]any{"toggle_sidebar": "p"}, wantErr: "key_bindings.next_tab, prev_tab, and toggle_sidebar must differ"},
+		{name: "equal next and prev", patch: map[string]any{"next_tab": "n", "prev_tab": "n"}, wantErr: "key_bindings.next_tab, prev_tab, toggle_sidebar, and attention must differ"},
+		{name: "toggle equal to next", patch: map[string]any{"toggle_sidebar": "n"}, wantErr: "key_bindings.next_tab, prev_tab, toggle_sidebar, and attention must differ"},
+		{name: "toggle equal to prev", patch: map[string]any{"toggle_sidebar": "p"}, wantErr: "key_bindings.next_tab, prev_tab, toggle_sidebar, and attention must differ"},
 		{name: "escape prefix", patch: map[string]any{"prefix": "escape"}},
 		{name: "escape next", patch: map[string]any{"next_tab": "escape"}},
 		{name: "escape toggle", patch: map[string]any{"toggle_sidebar": "escape"}},
@@ -1165,5 +1165,145 @@ func TestValidateTrustRule(t *testing.T) {
 	}
 	if err := ValidateTrustRule("x", TrustRule{Command: []string{"nvim", "<name>"}}); err == nil {
 		t.Fatal("rule with <name> accepted")
+	}
+}
+
+// Tabghostty: add-attention-switcher — keyboard-shortcuts「Key binding notation and validation」.
+
+func TestAttentionKeyDefaultsToA(t *testing.T) {
+	if got := Defaults().KeyBindings.Attention; got != "a" {
+		t.Fatalf("Defaults().KeyBindings.Attention = %q, want a", got)
+	}
+	store := newTestStore(t)
+	if got := store.Public().KeyBindings.Attention; got != "a" {
+		t.Fatalf("first-launch key_bindings.attention = %q, want a", got)
+	}
+}
+
+func TestLoadFillsTheAttentionKey(t *testing.T) {
+	tests := []struct {
+		name string
+		raw  string
+		want string
+	}{
+		{name: "no key_bindings", raw: `{"port":8643}`, want: "a"},
+		{name: "key_bindings without attention", raw: `{"key_bindings":{"enabled":true,"prefix":"ctrl+j","next_tab":"n","prev_tab":"p","toggle_sidebar":"j"}}`, want: "a"},
+		{name: "empty attention", raw: `{"key_bindings":{"attention":""}}`, want: "a"},
+		{name: "explicit attention", raw: `{"key_bindings":{"attention":"b"}}`, want: "b"},
+		{name: "toggle_sidebar already a", raw: `{"key_bindings":{"enabled":true,"prefix":"ctrl+j","next_tab":"n","prev_tab":"p","toggle_sidebar":"a"}}`, want: ""},
+		{name: "next_tab already a", raw: `{"key_bindings":{"next_tab":"a"}}`, want: ""},
+		{name: "prev_tab already a", raw: `{"key_bindings":{"prev_tab":"a"}}`, want: ""},
+		{name: "attention equal to next_tab", raw: `{"key_bindings":{"attention":"n"}}`, want: "a"},
+		{name: "attention equal to toggle_sidebar a", raw: `{"key_bindings":{"toggle_sidebar":"a","attention":"a"}}`, want: ""},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			store := storeWithConfig(t, tt.raw)
+			if got := store.Public().KeyBindings.Attention; got != tt.want {
+				t.Fatalf("key_bindings.attention = %q, want %q", got, tt.want)
+			}
+			// The filled configuration stays valid, so unrelated changes still save.
+			if _, err := store.Patch(map[string]any{"sidebar_width": 300}); err != nil {
+				t.Fatalf("Patch unrelated field: %v", err)
+			}
+		})
+	}
+}
+
+func TestPatchAttentionKey(t *testing.T) {
+	bindings := func(overrides map[string]any) map[string]any {
+		body := map[string]any{
+			"enabled":        true,
+			"prefix":         "ctrl+j",
+			"next_tab":       "n",
+			"prev_tab":       "p",
+			"toggle_sidebar": "j",
+			"attention":      "a",
+		}
+		for k, v := range overrides {
+			body[k] = v
+		}
+		return body
+	}
+
+	t.Run("accepts a new key", func(t *testing.T) {
+		store := newTestStore(t)
+		got, err := store.Patch(map[string]any{"key_bindings": bindings(map[string]any{"attention": "b"})})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got.KeyBindings.Attention != "b" || store.Public().KeyBindings.Attention != "b" {
+			t.Fatalf("key_bindings.attention = %q, want b", got.KeyBindings.Attention)
+		}
+	})
+
+	t.Run("empty returns to a when a is free", func(t *testing.T) {
+		store := newTestStore(t)
+		if _, err := store.Patch(map[string]any{"key_bindings": bindings(map[string]any{"attention": "b"})}); err != nil {
+			t.Fatal(err)
+		}
+		got, err := store.Patch(map[string]any{"key_bindings": bindings(map[string]any{"attention": ""})})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got.KeyBindings.Attention != "a" {
+			t.Fatalf("key_bindings.attention = %q, want a", got.KeyBindings.Attention)
+		}
+	})
+
+	t.Run("empty stays empty when a is taken", func(t *testing.T) {
+		store := newTestStore(t)
+		got, err := store.Patch(map[string]any{"key_bindings": bindings(map[string]any{"toggle_sidebar": "a", "attention": ""})})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got.KeyBindings.Attention != "" || got.KeyBindings.ToggleSidebar != "a" {
+			t.Fatalf("key_bindings = %+v, want toggle_sidebar a and no attention key", got.KeyBindings)
+		}
+	})
+
+	t.Run("patch without attention keeps the current value", func(t *testing.T) {
+		store := newTestStore(t)
+		if _, err := store.Patch(map[string]any{"key_bindings": bindings(map[string]any{"attention": "b"})}); err != nil {
+			t.Fatal(err)
+		}
+		older := bindings(map[string]any{"prev_tab": "k"})
+		delete(older, "attention")
+		got, err := store.Patch(map[string]any{"key_bindings": older})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got.KeyBindings.Attention != "b" || got.KeyBindings.PrevTab != "k" {
+			t.Fatalf("key_bindings = %+v, want attention b kept and prev_tab k", got.KeyBindings)
+		}
+	})
+
+	rejected := []struct {
+		name    string
+		patch   map[string]any
+		wantErr string
+	}{
+		{name: "equal to next_tab", patch: map[string]any{"attention": "n"}, wantErr: "key_bindings.next_tab, prev_tab, toggle_sidebar, and attention must differ"},
+		{name: "equal to prev_tab", patch: map[string]any{"attention": "p"}, wantErr: "key_bindings.next_tab, prev_tab, toggle_sidebar, and attention must differ"},
+		{name: "equal to toggle_sidebar", patch: map[string]any{"attention": "j"}, wantErr: "key_bindings.next_tab, prev_tab, toggle_sidebar, and attention must differ"},
+		{name: "toggle_sidebar onto attention", patch: map[string]any{"toggle_sidebar": "a"}, wantErr: "key_bindings.next_tab, prev_tab, toggle_sidebar, and attention must differ"},
+		{name: "unparsable", patch: map[string]any{"attention": "Ctrl+A"}, wantErr: "key_bindings.attention is invalid"},
+		{name: "wrong modifier order", patch: map[string]any{"attention": "shift+ctrl+a"}, wantErr: "key_bindings.attention is invalid"},
+		{name: "escape", patch: map[string]any{"attention": "escape"}, wantErr: "key_bindings must not use escape"},
+	}
+	for _, tt := range rejected {
+		t.Run("rejects "+tt.name, func(t *testing.T) {
+			store := newTestStore(t)
+			_, err := store.Patch(map[string]any{"key_bindings": bindings(tt.patch)})
+			if err == nil {
+				t.Fatal("Patch returned nil error")
+			}
+			if err.Error() != tt.wantErr {
+				t.Fatalf("error = %q, want %q", err.Error(), tt.wantErr)
+			}
+			if got := store.Public().KeyBindings; got.Attention != "a" || got.ToggleSidebar != "j" || got.NextTab != "n" {
+				t.Fatalf("stored key_bindings changed after rejection: %+v", got)
+			}
+		})
 	}
 }

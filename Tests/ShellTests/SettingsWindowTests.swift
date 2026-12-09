@@ -459,7 +459,7 @@ private func click(_ button: NSButton) {
         // 次のタブとサイドバー開閉に同じキーは使えない。
         pane.startRecording(.nextTab)
         pane.recorder.handle(stroke("j", keyCode: 0x26))
-        #expect(await waitUntil { pane.bindingsError.stringValue == "移動キーとサイドバー開閉キーに同じキーは使えません" })
+        #expect(await waitUntil { pane.bindingsError.stringValue == "移動・サイドバー開閉・対応待ちのキーに同じキーは使えません" })
         #expect(pane.buttonTitle(.nextTab) == "N")
     }
 
@@ -491,6 +491,70 @@ private func click(_ button: NSButton) {
         click(pane.shortcutsCheckbox)
         #expect(await waitUntil { harness.config.committed.tabs.keyBindings.enabled })
         #expect(harness.api.patches == [ConfigPatch(keyBindings: KeyBindings(enabled: true))])
+    }
+
+    // MARK: - add-attention-switcher tasks 8.1
+
+    // Scenario: Record attention key — B を記録すると `key_bindings.attention: "b"` を保存し、すぐに Control-J → B で使える。
+    @Test func recordedAttentionKeyIsSavedAndUsedImmediately() async throws {
+        let shell = try ShellHarness(settings: TabSettings(keyBindings: KeyBindings(enabled: true)))
+        var waiting = session("b", state: "running")
+        waiting.agent = "claude"
+        waiting.agentState = "blocked"
+        await shell.liveSessions([session("a"), waiting])
+        let window = SettingsWindowController(
+            config: shell.config, editor: shell.shell.editor, notifications: shell.notifier, theme: .dark
+        )
+        let pane = window.keyboardPane
+        pane.loadViewIfNeeded()
+        pane.monitorKeyEvents = false
+        #expect(pane.buttonTitle(.attention) == "A")
+
+        pane.startRecording(.attention)
+        #expect(pane.buttonTitle(.attention) == "キーを入力…")
+        pane.recorder.handle(stroke("b", keyCode: 0x0B))
+        #expect(await waitUntil { shell.config.committed.tabs.keyBindings.attention == "b" })
+        #expect(shell.configAPI.patches.last?.keyBindings?.attention == "b")
+        #expect(pane.buttonTitle(.attention) == "B")
+        #expect(shell.shell.chord.bindings.attention == "b")
+
+        shell.terminalView.keyDown(with: shell.key("\n", keyCode: 0x26, ignoring: "j", flags: .control))
+        shell.terminalView.keyDown(with: shell.key("b", keyCode: 0x0B))
+        #expect(shell.store.activeSessionID == "b")
+    }
+
+    // Scenario: Duplicate attention key — 次のタブと同じ N は拒否し、メッセージを出して元のキーのまま。
+    @Test func duplicateAttentionKeyIsRejected() async throws {
+        let harness = SettingsHarness(ClientSettings(tabs: TabSettings(keyBindings: KeyBindings(enabled: true))))
+        let pane = harness.window.keyboardPane
+        pane.startRecording(.attention)
+        pane.recorder.handle(stroke("n", keyCode: 0x2D))
+        #expect(await waitUntil { !pane.bindingsError.isHidden })
+        #expect(pane.bindingsError.stringValue == "移動・サイドバー開閉・対応待ちのキーに同じキーは使えません")
+        #expect(pane.buttonTitle(.attention) == "A")
+        #expect(harness.config.committed.tabs.keyBindings.attention == "a")
+        #expect(harness.api.patches.isEmpty)
+    }
+
+    // 空（未割り当て）なら「未割り当て」と出す。
+    @Test func emptyAttentionKeyShowsUnassigned() {
+        let harness = SettingsHarness(ClientSettings(tabs: TabSettings(keyBindings: KeyBindings(toggleSidebar: "a", attention: ""))))
+        let pane = harness.window.keyboardPane
+        #expect(pane.buttonTitle(.attention) == "未割り当て")
+        #expect(pane.buttonTitle(.toggleSidebar) == "A")
+        #expect(KeyboardPaneController.Slot.attention.title == "対応待ちのタブ")
+    }
+
+    // Scenario: Reset restores the attention key — 空のときにリセットすると、ほかの既定値と一緒に a を保存する。
+    @Test func resetRestoresTheAttentionKey() async throws {
+        let harness = SettingsHarness(ClientSettings(tabs: TabSettings(keyBindings: KeyBindings(enabled: true, toggleSidebar: "a", attention: ""))))
+        let pane = harness.window.keyboardPane
+        click(pane.resetButton)
+        #expect(await waitUntil { harness.config.committed.tabs.keyBindings.attention == "a" })
+        #expect(harness.api.patches == [ConfigPatch(keyBindings: KeyBindings(enabled: true))])
+        #expect(harness.config.committed.tabs.keyBindings == KeyBindings(enabled: true, attention: "a"))
+        #expect(pane.buttonTitle(.attention) == "A")
+        #expect(pane.buttonTitle(.toggleSidebar) == "J")
     }
 
     // Shift+Enter newline toggle persists immediately and rolls back with a visible error

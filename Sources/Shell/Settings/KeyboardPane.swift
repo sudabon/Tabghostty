@@ -4,8 +4,9 @@ import DaemonClient
 /// 「キーボード」（spec: settings-window「Keyboard category」。webtabinal `KeyboardSettings.tsx` の移植）。
 ///
 /// - Shift+Enter で改行する、ショートカットを有効にする。
-/// - プレフィックス・次のタブ・前のタブ・サイドバー開閉の記録ボタン。押すと「キーを入力…」になり、次のキーを記録する
-///   （Escape で取り消す）。検証に通らない割り当ては、メッセージを出して元に戻す。
+/// - プレフィックス・次のタブ・前のタブ・サイドバー開閉・対応待ちのタブの記録ボタン。押すと「キーを入力…」になり、
+///   次のキーを記録する（Escape で取り消す）。検証に通らない割り当ては、メッセージを出して元に戻す。
+///   割り当てが空（対応待ちのタブだけ）なら「未割り当て」と出す。
 /// - キー割り当てをリセット（有効かどうかはそのまま）。
 @MainActor
 final class KeyboardPaneController: SettingsPaneController {
@@ -14,6 +15,8 @@ final class KeyboardPaneController: SettingsPaneController {
         case nextTab
         case prevTab
         case toggleSidebar
+        /// 対応待ちのタブ（`key_bindings.attention`。add-attention-switcher）。
+        case attention
 
         var title: String {
             switch self {
@@ -21,6 +24,7 @@ final class KeyboardPaneController: SettingsPaneController {
             case .nextTab: "次のタブ"
             case .prevTab: "前のタブ"
             case .toggleSidebar: "サイドバー開閉"
+            case .attention: "対応待ちのタブ"
             }
         }
 
@@ -30,6 +34,7 @@ final class KeyboardPaneController: SettingsPaneController {
             case .nextTab: bindings.nextTab
             case .prevTab: bindings.prevTab
             case .toggleSidebar: bindings.toggleSidebar
+            case .attention: bindings.attention
             }
         }
 
@@ -39,11 +44,14 @@ final class KeyboardPaneController: SettingsPaneController {
             case .nextTab: bindings.nextTab = value
             case .prevTab: bindings.prevTab = value
             case .toggleSidebar: bindings.toggleSidebar = value
+            case .attention: bindings.attention = value
             }
         }
     }
 
     static let recordingTitle = "キーを入力…"
+    /// 割り当てが空のボタンの文字列。
+    static let unassignedTitle = "未割り当て"
 
     let recorder = KeyRecorder()
     private(set) var shiftEnterCheckbox: NSButton!
@@ -91,7 +99,7 @@ final class KeyboardPaneController: SettingsPaneController {
         addHeading("プレフィックスショートカット")
         let (shortcuts, shortcutsRow) = makeCheckbox(
             "ショートカットを有効にする",
-            hint: "プレフィックスのあと、隣のタブへ移動したりサイドバーを開閉したりできます",
+            hint: "プレフィックスのあと、隣のタブや対応待ちのタブへ移動したり、サイドバーを開閉したりできます",
             action: #selector(toggleShortcuts(_:))
         )
         shortcuts.setAccessibilityLabel("タブ移動ショートカット")
@@ -134,7 +142,12 @@ final class KeyboardPaneController: SettingsPaneController {
     private func refreshButtons() {
         let bindings = config.settings.tabs.keyBindings
         for (slot, button) in recorderButtons {
-            button.title = recordingSlot == slot ? Self.recordingTitle : Keymap.format(slot.value(in: bindings))
+            let value = slot.value(in: bindings)
+            if recordingSlot == slot {
+                button.title = Self.recordingTitle
+            } else {
+                button.title = value.isEmpty ? Self.unassignedTitle : Keymap.format(value)
+            }
         }
     }
 

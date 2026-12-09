@@ -167,6 +167,48 @@ import TerminalCore
         #expect(harness.shell.chord.isPending)
     }
 
+    // add-attention-switcher tasks 5.2: Control-J → A で `.attention` を渡し、どちらのキーも消費する。
+    @Test func attentionKeyIsHandedToTheActionAndConsumed() {
+        let chord = ChordController(bindings: KeyBindings(enabled: true))
+        var actions: [ChordAction] = []
+        chord.onAction = { actions.append($0) }
+        let prefix = KeyStroke(keyCode: 0x26, characters: "\n", charactersIgnoringModifiers: "j", modifiers: .control)
+        let a = KeyStroke(keyCode: 0x00, characters: "a")
+
+        #expect(chord.handle(prefix))
+        #expect(chord.handle(a))
+        #expect(actions == [.attention])
+        #expect(!chord.isPending)
+        // 保留していなければ、A は端末に通す。
+        #expect(!chord.handle(a))
+        #expect(actions == [.attention])
+    }
+
+    // Scenario: Attention key unassigned — `attention` が空なら、A は取り消しとして消費する。
+    @Test func unassignedAttentionKeyCancelsTheChord() {
+        let chord = ChordController(bindings: KeyBindings(enabled: true, toggleSidebar: "a", attention: ""))
+        var actions: [ChordAction] = []
+        chord.onAction = { actions.append($0) }
+        let prefix = KeyStroke(keyCode: 0x26, characters: "\n", charactersIgnoringModifiers: "j", modifiers: .control)
+        #expect(chord.isEnabled)
+        #expect(chord.handle(prefix))
+        #expect(chord.handle(KeyStroke(keyCode: 0x0B, characters: "b")))
+        #expect(actions.isEmpty)
+        #expect(!chord.isPending)
+        // A はサイドバー開閉（attention ではない）。
+        #expect(chord.handle(prefix))
+        #expect(chord.handle(KeyStroke(keyCode: 0x00, characters: "a")))
+        #expect(actions == [.toggleSidebar])
+
+        let unassigned = ChordController(bindings: KeyBindings(enabled: true, attention: ""))
+        var unassignedActions: [ChordAction] = []
+        unassigned.onAction = { unassignedActions.append($0) }
+        #expect(unassigned.handle(prefix))
+        #expect(unassigned.handle(KeyStroke(keyCode: 0x00, characters: "a")))
+        #expect(unassignedActions.isEmpty)
+        #expect(!unassigned.isPending)
+    }
+
     // プレフィックスの J を離したことも、端末に届かない（kitty keyboard protocol の離したキーの報告）。
     @Test func releaseOfTheConsumedPrefixIsNotReported() async throws {
         let harness = try ShellHarness(settings: enabledSettings())

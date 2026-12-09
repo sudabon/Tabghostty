@@ -20,7 +20,7 @@ public final class ChordController {
     /// コードを判定しない状態（設定画面やメモの編集シートを開いている、テキストフィールドにフォーカスがある）。
     public var isSuspended: () -> Bool = { false }
 
-    /// 保留中に押したキーの操作（`.next` / `.prev` / `.toggleSidebar`）。
+    /// 保留中に押したキーの操作（`.next` / `.prev` / `.toggleSidebar` / `.attention`）。
     public var onAction: ((ChordAction) -> Void)?
     /// 保留の状態が変わった（保留中の表示を出す・消す）。
     public var onPendingChange: ((Bool) -> Void)?
@@ -62,7 +62,7 @@ public final class ChordController {
         case .cancel:
             cancel()
             return true
-        case .next, .prev, .toggleSidebar:
+        case .next, .prev, .toggleSidebar, .attention:
             cancel()
             onAction?(resolution.action)
             return true

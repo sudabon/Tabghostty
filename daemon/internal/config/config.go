@@ -162,7 +162,15 @@ type KeyBindingsConfig struct {
 	NextTab       string `json:"next_tab"`
 	PrevTab       string `json:"prev_tab"`
 	ToggleSidebar string `json:"toggle_sidebar"`
+	// Attention jumps to the tab that has waited longest (Tabghostty:
+	// add-attention-switcher). Empty means the action has no key; it is the
+	// only binding that may be empty.
+	Attention string `json:"attention"`
 }
+
+// defaultAttentionKey is the attention key a configuration without one gets,
+// unless another action key already uses it.
+const defaultAttentionKey = "a"
 
 // Color scheme values accepted by Config.ColorScheme.
 const (
@@ -241,6 +249,7 @@ func Defaults() Config {
 			NextTab:       "n",
 			PrevTab:       "p",
 			ToggleSidebar: "j",
+			Attention:     defaultAttentionKey,
 		},
 	}
 }
@@ -337,6 +346,7 @@ func (s *Store) applyDefaults() {
 	if s.cfg.KeyBindings.ToggleSidebar == "" {
 		s.cfg.KeyBindings.ToggleSidebar = d.KeyBindings.ToggleSidebar
 	}
+	fillAttentionKey(&s.cfg.KeyBindings)
 	if s.cfg.State.DebounceMs == 0 {
 		s.cfg.State.DebounceMs = d.State.DebounceMs
 	}
@@ -613,17 +623,41 @@ func parseBinding(spec string) (mods []string, key string, ok bool) {
 	return mods, key, true
 }
 
+// fillAttentionKey gives a configuration written before key_bindings.attention
+// existed (or one whose attention key is empty or clashes with another action
+// key) the default key when no other action key uses it, and no key
+// otherwise. Without this, an older config with toggle_sidebar "a" would
+// clash with the default and fail validation on every later Patch.
+// Patch validates before this runs, so a clash the user asks for is rejected
+// rather than filled.
+func fillAttentionKey(kb *KeyBindingsConfig) {
+	others := []string{kb.NextTab, kb.PrevTab, kb.ToggleSidebar}
+	if kb.Attention != "" && !slices.Contains(others, kb.Attention) {
+		return
+	}
+	if slices.Contains(others, defaultAttentionKey) {
+		kb.Attention = ""
+	} else {
+		kb.Attention = defaultAttentionKey
+	}
+}
+
 func validateKeyBindings(kb KeyBindingsConfig) error {
 	type slot struct {
 		name string
 		spec string
 	}
-	for _, s := range []slot{
+	slots := []slot{
 		{name: "prefix", spec: kb.Prefix},
 		{name: "next_tab", spec: kb.NextTab},
 		{name: "prev_tab", spec: kb.PrevTab},
 		{name: "toggle_sidebar", spec: kb.ToggleSidebar},
-	} {
+	}
+	// An empty attention key means the action is unassigned.
+	if kb.Attention != "" {
+		slots = append(slots, slot{name: "attention", spec: kb.Attention})
+	}
+	for _, s := range slots {
 		mods, key, ok := parseBinding(s.spec)
 		if !ok {
 			return fmt.Errorf("key_bindings.%s is invalid", s.name)
@@ -635,8 +669,16 @@ func validateKeyBindings(kb KeyBindingsConfig) error {
 			return fmt.Errorf("key_bindings.prefix must include a modifier")
 		}
 	}
-	if kb.NextTab == kb.PrevTab || kb.NextTab == kb.ToggleSidebar || kb.PrevTab == kb.ToggleSidebar {
-		return fmt.Errorf("key_bindings.next_tab, prev_tab, and toggle_sidebar must differ")
+	actions := []string{kb.NextTab, kb.PrevTab, kb.ToggleSidebar}
+	if kb.Attention != "" {
+		actions = append(actions, kb.Attention)
+	}
+	seen := make(map[string]struct{}, len(actions))
+	for _, spec := range actions {
+		if _, dup := seen[spec]; dup {
+			return fmt.Errorf("key_bindings.next_tab, prev_tab, toggle_sidebar, and attention must differ")
+		}
+		seen[spec] = struct{}{}
 	}
 	if _, hit := reservedPrefixes[kb.Prefix]; hit {
 		return fmt.Errorf("key_bindings.prefix conflicts with an existing shortcut")
