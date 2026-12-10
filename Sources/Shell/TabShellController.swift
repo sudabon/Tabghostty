@@ -479,6 +479,13 @@ public final class TabShellController {
         return Attention.order(sessions: store.sessions, unread: unread.unreadIDs, activeID: store.activeSessionID)
     }
 
+    /// Dock のメニューに並べる入力待ちのタブ（spec: attention-switcher「Attention Dock menu」）。
+    /// 今の一覧・未読・アクティブなタブから、開くたびに求める。
+    public func attentionDockItems() -> [AttentionDockItem] {
+        let store = coordinator.store
+        return Attention.dockItems(sessions: store.sessions, unread: unread.unreadIDs, activeID: store.activeSessionID)
+    }
+
     /// 対応待ちの先頭のタブへ移る（コードの `attention`。ポップオーバーは開かない）。対象が無ければ何もしない。
     public func selectFirstAttentionTab() {
         guard let first = attentionOrder().first else { return }

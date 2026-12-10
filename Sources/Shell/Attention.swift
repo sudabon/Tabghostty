@@ -95,6 +95,47 @@ public enum Attention {
         return (try? Date(text, strategy: .iso8601))
             ?? (try? Date(text, strategy: Date.ISO8601FormatStyle(includingFractionalSeconds: true)))
     }
+
+    /// Dock のメニューの項目（spec: attention-switcher「Attention Dock menu」。add-attention-dock-menu design D1）。
+    ///
+    /// 対応待ちの順序のうち `blocked` の群だけを、同じ順で返す（並びの規則は `order` のもの）。
+    public static func dockItems(sessions: [SessionInfo], unread: Set<String>, activeID: String?) -> [AttentionDockItem] {
+        let byID = Dictionary(sessions.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        return order(sessions: sessions, unread: unread, activeID: activeID)
+            .filter { $0.group == .blocked }
+            .compactMap { entry in
+                byID[entry.sessionID].map { AttentionDockItem(sessionID: $0.id, title: "\(title(of: $0)) — \(program(of: $0))") }
+            }
+    }
+
+    /// ポップオーバーの行と Dock の項目の題: メモの 1 行目（前後の空白を削る）。メモが空白だけなら作業ディレクトリの最後の要素。
+    static func title(of session: SessionInfo) -> String {
+        let memo = session.memo.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let firstLine = memo.split(whereSeparator: \.isNewline).first {
+            return firstLine.trimmingCharacters(in: .whitespaces)
+        }
+        return cwdBasename(session.cwd)
+    }
+
+    /// エージェントの表示名。`agent_state` が `none`・空ならコマンド（空なら `zsh`）。
+    static func program(of session: SessionInfo) -> String {
+        if session.agentState.isEmpty || session.agentState == "none" {
+            return session.command.isEmpty ? "zsh" : session.command
+        }
+        return agentDisplayName(session.agent)
+    }
+}
+
+/// Dock のメニューの項目 1 つ（add-attention-dock-menu design D1）。
+public struct AttentionDockItem: Equatable, Sendable {
+    public var sessionID: String
+    /// 「メモか作業ディレクトリ — エージェント名」。
+    public var title: String
+
+    public init(sessionID: String, title: String) {
+        self.sessionID = sessionID
+        self.title = title
+    }
 }
 
 /// ポップオーバーの行 1 つの表示内容（spec: attention-switcher「Attention popover」。design D1・D10）。
@@ -126,17 +167,8 @@ public struct AttentionRowModel: Equatable, Sendable {
         id = session.id
         group = entry.group
         number = (1...9).contains(position) ? position : nil
-        let memo = session.memo.trimmingCharacters(in: .whitespacesAndNewlines)
-        if let firstLine = memo.split(whereSeparator: \.isNewline).first {
-            title = firstLine.trimmingCharacters(in: .whitespaces)
-        } else {
-            title = cwdBasename(session.cwd)
-        }
-        if session.agentState.isEmpty || session.agentState == "none" {
-            program = session.command.isEmpty ? "zsh" : session.command
-        } else {
-            program = agentDisplayName(session.agent)
-        }
+        title = Attention.title(of: session)
+        program = Attention.program(of: session)
         state = entry.group == .unread ? Self.unreadStateText : session.agentState
         let trimmedMessage = session.agentStateMessage?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         message = trimmedMessage.isEmpty ? nil : trimmedMessage
