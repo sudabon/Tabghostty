@@ -157,6 +157,34 @@ import Testing
     }
 }
 
+/// `restore.scrollback` の読み書き（restore-scrollback tasks 4.1）。キーが無ければ画面を持ち越せない古いデーモンなので nil。
+@Suite struct RestoreScrollbackSettingTests {
+    @Test func readTheValueOrNilWhenTheDaemonHasNoKey() {
+        #expect(ClientSettings(json: ["restore": ["scrollback": false]]).general.restoreScrollback == false)
+        #expect(ClientSettings(json: ["restore": ["scrollback": true]]).general.restoreScrollback == true)
+        #expect(ClientSettings(json: ["restore": ["enabled": true, "shell_tabs": true]]).general.restoreScrollback == nil)
+        #expect(ClientSettings(json: [:]).general.restoreScrollback == nil)
+        #expect(ClientSettings(json: ["restore": ["scrollback": "yes"]]).general.restoreScrollback == nil)
+        #expect(GeneralSettings().restoreScrollback == nil)
+    }
+
+    @Test func patchSendsOnlyScrollbackAndApplies() throws {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys]
+        let patch = ConfigPatch(restore: .init(scrollback: true))
+        #expect(String(decoding: try encoder.encode(patch), as: UTF8.self) == #"{"restore":{"scrollback":true}}"#)
+        #expect(patch.keys == [.restoreScrollback])
+
+        let before = ClientSettings(general: GeneralSettings(restoreShellTabs: true, restoreScrollback: false))
+        var settings = before
+        patch.apply(to: &settings)
+        #expect(settings.general.restoreScrollback == true)
+        #expect(settings.general.restoreEnabled)
+        #expect(settings.general.restoreShellTabs == true)
+        #expect(ConfigKey.changes(from: before, to: settings) == [.restoreScrollback])
+    }
+}
+
 /// `state.notify_on_done` の読み書き（add-program-status tasks 7.4）。
 @Suite struct NotifyOnDoneSettingTests {
     @Test func readDefaultsToTrueAndKeepsAnExplicitFalse() {

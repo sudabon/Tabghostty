@@ -23,6 +23,13 @@ func CaptureSupported() bool {
 	return false
 }
 
+// FinalExportSupported reports whether this build's screen model can write its screen and
+// scrollback out at shutdown (FinalExporter). The default build cannot.
+// Tabghostty: restore-scrollback design D2.
+func FinalExportSupported() bool {
+	return false
+}
+
 // Open constructs a screen with logging and geometry options.
 // The default (pure Go) build uses charmbracelet/x/vt; build with -tags ghostty for libghostty-vt.
 func Open(opts Options) (Screen, error) {

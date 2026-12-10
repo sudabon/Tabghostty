@@ -183,7 +183,7 @@ func TestCreateRestoredAppliesTheRecordedMute(t *testing.T) {
 	m := testManager(t)
 	defer m.Close()
 
-	muted, err := m.CreateRestored(t.TempDir(), "CI watch", true)
+	muted, err := m.CreateRestored(t.TempDir(), "CI watch", true, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -191,7 +191,7 @@ func TestCreateRestoredAppliesTheRecordedMute(t *testing.T) {
 		t.Fatalf("info = memo %q muted %v, want CI watch / true", info.Memo, info.NotificationsMuted)
 	}
 
-	unmuted, err := m.CreateRestored(t.TempDir(), "", false)
+	unmuted, err := m.CreateRestored(t.TempDir(), "", false, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -207,7 +207,7 @@ func TestCreateRestoredMutesEvenWhenTheMemoIsRejected(t *testing.T) {
 	defer m.Close()
 
 	tooLong := strings.Repeat("あ", MaxMemoRunes+1)
-	s, err := m.CreateRestored(t.TempDir(), tooLong, true)
+	s, err := m.CreateRestored(t.TempDir(), tooLong, true, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

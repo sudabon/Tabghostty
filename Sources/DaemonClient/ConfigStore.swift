@@ -30,6 +30,8 @@ public enum ConfigKey: String, CaseIterable, Sendable {
     case restoreEnabled
     /// `restore.shell_tabs`（restore-all-tabs）。
     case restoreShellTabs
+    /// `restore.scrollback`（restore-scrollback）。
+    case restoreScrollback
     /// `automation.enabled`（add-automation-cli）。
     case automationEnabled
 
@@ -85,6 +87,7 @@ public enum ConfigKey: String, CaseIterable, Sendable {
         case .shell: Accessor(\.general.shell)
         case .restoreEnabled: Accessor(\.general.restoreEnabled)
         case .restoreShellTabs: Accessor(\.general.restoreShellTabs)
+        case .restoreScrollback: Accessor(\.general.restoreScrollback)
         case .automationEnabled: Accessor(\.general.automationEnabled)
         }
     }

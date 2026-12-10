@@ -55,6 +55,12 @@
   - スタイルの後始末（末尾の `ESC [ 0 m`）と末尾の改行の扱いは、流し込むときの区切りの行（D6）が受け持つ。書き出しでは足さない。
 - **代替画面**: フォーマッタは active な画面しか出さない。`ActiveScreen()` が代替画面なら、端末に `ESC [ ? 1049 l` を入れて主画面に戻してから書き出す。戻った後も代替画面なら（`?47h` で入った場合など）、そのタブは書き出さない（spec「Full-screen program at shutdown」）。端末を書き換えるので、書き出した後はその画面モデルを使えない状態にする（以後の `Feed`・Snapshot・検出の読み取りは `ErrUnavailable`）。停止の途中でしか呼ばないので、attach も検出の結果も、もう使われない。
 - 圧縮した端末（アイドル 30 秒）でもフォーマッタが動くことを tasks 1 で確かめる。
+- **tasks 1 で確かめた結果**（libghostty-vt 1.0.0、Go のバインディング `b13f277ddcb2`、`FormatterFormatVT`・`FormatterExtrasNone`・`Unwrap(true)`・`Trim(true)`・選択無し）:
+  - (a) スクロールバック 10,000 行・24 行の端末に 500 行を出すと、出力は押し出された行（`line 001`）から画面の末尾までを古い順に含む。選択を作る手は要らない。
+  - (b) 行の区切りは CRLF（LF はすべて CR の後）。CR を足す処理は要らない。末尾に改行は付かない（最後の行 `$ ` で終わる）。スタイルの付いた行は `ESC [ 0 m` に続けて SGR を出す（例: `ESC[0m ESC[38;5;1m FAIL ESC[0m`）。80 桁で折り返した 105 文字の行は 1 行につながる。
+  - (c) `?1049h`・`?1047h`・`?47h` のどれで入った代替画面も、`ESC [ ? 1049 l` を入れると `ActiveScreen()` が主画面に戻り、出力は代替画面に入る前の主画面の中身（`ls output` / `$ vim`）になる。解除のシーケンスを足す必要は無い。戻らなかった場合に書かない扱い（`ErrUnavailable`）は、念のため残す。
+  - (d) `Compress(TerminalCompressionFull)`（結果 `2`）の後も、フォーマッタの出力は圧縮前と同じ。
+  - (e) 200 桁の端末で 10,000 行（1 行 200 文字、色付き）の書き出しは約 5 ms、約 2.1 MB。3 秒の上限（A2）は、40 タブでも十分に余る。
 - `Session.ExportFinalScreen() ([]byte, error)` と `Manager.ExportFinalScreen(id string)` で呼べるようにする。
 - 代わりの案:
   - libghostty の Terminal Snapshot（`snapshot-attach` のエンコード）をディスクに保存し、復元で端末ごとデコードする → 端末の状態（モード、代替画面）も戻るが、新しいシェルの端末の状態とぶつかる。形式は ABI の約束の外で、デーモンを新しくする（libghostty-vt の版が変わりうる）ときにこそ使う機能なので、読めなくなる。リングバッファ（replay の経路）にも入れられない。採らない。
@@ -102,6 +108,7 @@
   - `onOutput` を呼ばないので、`agentdetect` の出力の観測、`Hub` への送信、`outputSeq` は進まない（**前提**）。attach は `BeginAttach` でリング（replay）か端末（Snapshot）を読むので、どちらの経路にも流し込んだ内容が入る（spec「Visible through a replay」）。
   - 純 Go の画面モデルにも同じく入れる（害は無く、分ける理由が無い）。
 - `Manager.Create(cwd)` の中身を `m.create(cwd string, preamble []byte)` にし、`Create` は `preamble` 無しで呼ぶ。`CreateRestored(cwd, memo string, notificationsMuted bool, preamble []byte)` が `m.create(cwd, preamble)` を呼ぶ。
+  - 実装の注: `add-automation-cli` が既に `m.create(cwd, memo string)`（`CreateWithMemo` 用）を作っていたので、引数を足して `m.create(cwd, memo string, preamble []byte)` にした。`Create`・`CreateWithMemo` は `nil`、`CreateRestored` は `m.create(cwd, "", preamble)` を呼ぶ（メモは今までどおり作った後に付ける）。
 - 代わりの案:
   - `readLoop` の最初のチャンクの前に差し込む（`readLoop` の中で 1 回だけ）→ `Create` で入れるのと同じだが、`readLoop` に分岐が増え、`onOutput` を通すかどうかの扱いも要る。採らない。
   - PTY のマスターに書く → シェルへの入力になる。論外。

@@ -75,6 +75,12 @@ type RestoreConfig struct {
 	// MaxShellTabs caps how many shell entries one restore pass recreates,
 	// counted apart from MaxSessions. Tabghostty: restore-all-tabs.
 	MaxShellTabs int `json:"max_shell_tabs"`
+	// Scrollback turns saving each tab's screen and scrollback at shutdown,
+	// and feeding it into the restored tab, on. Off by default: the saved
+	// screens hold terminal contents in plain text on disk. It takes effect
+	// only while Enabled is true, for agent and shell entries alike.
+	// Tabghostty: restore-scrollback design D7.
+	Scrollback bool `json:"scrollback"`
 	// Trust adds resume trust rules by name; a rule named like a built-in one
 	// replaces it. Not shown in the settings window. Tabghostty:
 	// add-precise-agent-resume.
@@ -345,6 +351,7 @@ func Defaults() Config {
 			MaxAgeHours:   72,
 			ShellTabs:     true,
 			MaxShellTabs:  32,
+			Scrollback:    false,
 			Trust:         map[string]TrustRule{},
 			TrustDisabled: []string{},
 			KeepFlags:     DefaultKeepFlags(),
@@ -502,6 +509,10 @@ func (s *Store) applyDefaults() {
 	// default, so an absent key lands on true / true / 72 while an explicit
 	// false / false / 0 survives — and 0 is a meaningful age, not "unset".
 	// Filling shell_tabs here would turn an explicit false back on.
+	// restore.scrollback needs none either: its default is false, which is
+	// also what a missing key leaves, and filling it could only turn an
+	// explicit choice around. A value of another type than a boolean fails
+	// to unmarshal, so Patch rejects it. Tabghostty: restore-scrollback D7.
 
 	// A missing key unmarshals to nil, while an explicit [] unmarshals to an
 	// empty non-nil slice. Only the former gets the default list.

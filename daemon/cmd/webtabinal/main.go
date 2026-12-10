@@ -24,6 +24,7 @@ import (
 	"github.com/sudabon/webtabinal/internal/server"
 	"github.com/sudabon/webtabinal/internal/session"
 	"github.com/sudabon/webtabinal/internal/static"
+	"github.com/sudabon/webtabinal/internal/vtscreen"
 )
 
 func main() {
@@ -165,14 +166,28 @@ func runServe() error {
 	if err != nil {
 		return err
 	}
+	screensDir, err := paths.RestoreScreensDir()
+	if err != nil {
+		return err
+	}
 	// Before the server starts listening, so a client that attaches straight
 	// away already sees the restored tabs.
-	runRestore(mgr, cfg.Get().Restore, restorePath, logger)
+	runRestore(mgr, cfg.Get().Restore, restorePath, screensDir, logger)
+	// Tabghostty: restore-scrollback design D1, D4. Final runs inside
+	// recorder.Stop, so the screens are saved before mgr.Close ends the
+	// sessions; the deferred order above is unchanged.
+	var exporter screenExporter
+	if vtscreen.FinalExportSupported() {
+		exporter = mgr
+	}
 	recorder = restore.StartRecorder(restore.RecorderOpts{
 		Path:      restorePath,
 		Observe:   func() []restore.Observed { return observedFrom(mgr.List(), mgr.ResumeRecord) },
 		Overrides: func() map[string]string { return cfg.Get().Restore.Commands },
 		Logger:    logger,
+		Final: func(recorded []restore.Recorded) {
+			saveScreens(screenSave{Dir: screensDir, Restore: cfg.Get().Restore, Exporter: exporter, Logger: logger}, recorded)
+		},
 	})
 
 	hub := server.NewHub(mgr, cfg, logger)

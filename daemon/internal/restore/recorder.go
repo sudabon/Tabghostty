@@ -16,6 +16,10 @@ const DefaultInterval = 5 * time.Second
 // the recorder needs from a session listing without importing the session
 // package, keeping the restore policy testable as plain data.
 type Observed struct {
+	// ID is the session's ID. It is not recorded: it only ties an entry to
+	// the session it was made from, for Final. Tabghostty: restore-scrollback
+	// design D1.
+	ID    string
 	Order int
 	Cwd   string
 	Memo  string
@@ -48,7 +52,25 @@ const hookClaudeSource = "hook:claude"
 // left out. Configuration that only decides what to restore, such as
 // restore.shell_tabs and the limits, is applied when restoring, not here.
 func Entries(observed []Observed, overrides map[string]string, now time.Time) []Entry {
-	out := make([]Entry, 0, len(observed))
+	recorded := record(observed, overrides, now)
+	out := make([]Entry, len(recorded))
+	for i, r := range recorded {
+		out[i] = r.Entry
+	}
+	return out
+}
+
+// Recorded is a snapshot entry and the session it was made from. Tabghostty:
+// restore-scrollback design D1.
+type Recorded struct {
+	Entry
+	// SessionID is the ID of the session the entry was made from.
+	SessionID string
+}
+
+// record builds the entries as Entries does, each with its session's ID.
+func record(observed []Observed, overrides map[string]string, now time.Time) []Recorded {
+	out := make([]Recorded, 0, len(observed))
 	for _, o := range observed {
 		if o.Exited || o.Cwd == "" {
 			continue
@@ -78,7 +100,7 @@ func Entries(observed []Observed, overrides map[string]string, now time.Time) []
 				}
 			}
 		}
-		out = append(out, e)
+		out = append(out, Recorded{Entry: e, SessionID: o.ID})
 	}
 	return out
 }
@@ -97,6 +119,13 @@ type RecorderOpts struct {
 	// Ticks replaces the internal ticker when set, so tests drive the loop
 	// instead of waiting on the wall clock.
 	Ticks <-chan time.Time
+	// Final, when set, is called once by Stop, after the final comparison,
+	// with the final snapshot's entries and the sessions they were made from,
+	// but only when the snapshot on disk lists exactly those entries (the
+	// comparison wrote them or found them unchanged). It runs synchronously,
+	// so it finishes before Stop returns. Periodic ticks never call it.
+	// Tabghostty: restore-scrollback design D1.
+	Final func([]Recorded)
 }
 
 // Recorder keeps the on-disk snapshot in step with the live sessions.
@@ -151,37 +180,51 @@ func (r *Recorder) loop() {
 // Tick compares the live sessions against the last written set and saves only
 // when they differ. It is exported so tests can step the recorder directly.
 func (r *Recorder) Tick() {
+	r.tick()
+}
+
+// tick is Tick, returning the entries it compared, each with its session, and
+// whether the snapshot on disk now lists exactly those entries: it wrote them,
+// or they were unchanged since the last write. Tabghostty: restore-scrollback
+// design D1.
+func (r *Recorder) tick() ([]Recorded, bool) {
 	if r.opts.Observe == nil {
-		return
+		return nil, false
 	}
 	var overrides map[string]string
 	if r.opts.Overrides != nil {
 		overrides = r.opts.Overrides()
 	}
-	entries := Entries(r.opts.Observe(), overrides, r.opts.Now())
+	recorded := record(r.opts.Observe(), overrides, r.opts.Now())
+	entries := make([]Entry, len(recorded))
+	for i, rec := range recorded {
+		entries[i] = rec.Entry
+	}
 
 	r.mu.Lock()
 	unchanged := r.haveWritten && entriesEqual(r.written, entries)
 	r.mu.Unlock()
 	if unchanged {
-		return
+		return recorded, true
 	}
 
 	if err := Save(r.opts.Path, Snapshot{UpdatedAt: r.opts.Now(), Sessions: entries}); err != nil {
 		if r.opts.Logger != nil {
 			r.opts.Logger.Printf("restore: save snapshot: %v", err)
 		}
-		return
+		return recorded, false
 	}
 	r.mu.Lock()
 	r.written = entries
 	r.haveWritten = true
 	r.mu.Unlock()
+	return recorded, true
 }
 
 // Stop ends the recording goroutine and writes one final snapshot, so a
-// graceful shutdown records the state at the moment of exit. A nil Recorder
-// (one never started) does nothing.
+// graceful shutdown records the state at the moment of exit, then calls Final
+// when the snapshot on disk matches the final comparison. A nil Recorder (one
+// never started) does nothing.
 func (r *Recorder) Stop() {
 	if r == nil {
 		return
@@ -189,7 +232,10 @@ func (r *Recorder) Stop() {
 	r.stopOnce.Do(func() {
 		close(r.stop)
 		<-r.finished
-		r.Tick()
+		recorded, onDisk := r.tick()
+		if onDisk && r.opts.Final != nil {
+			r.opts.Final(recorded)
+		}
 	})
 }
 

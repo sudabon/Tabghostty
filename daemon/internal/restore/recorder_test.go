@@ -47,6 +47,13 @@ type recorderHarness struct {
 
 func newRecorderHarness(t *testing.T, observed []Observed) *recorderHarness {
 	t.Helper()
+	return newRecorderHarnessWith(t, observed, nil)
+}
+
+// newRecorderHarnessWith lets a test adjust the options, such as the path or
+// Final, before the recorder starts.
+func newRecorderHarnessWith(t *testing.T, observed []Observed, adjust func(*RecorderOpts)) *recorderHarness {
+	t.Helper()
 	h := &recorderHarness{
 		t:        t,
 		path:     filepath.Join(t.TempDir(), "restore.json"),
@@ -54,13 +61,18 @@ func newRecorderHarness(t *testing.T, observed []Observed) *recorderHarness {
 		ticks:    make(chan time.Time),
 		observed: observed,
 	}
-	h.recorder = StartRecorder(RecorderOpts{
+	opts := RecorderOpts{
 		Path:      h.path,
 		Observe:   h.observe,
 		Overrides: h.overrideMap,
 		Now:       h.clock.Now,
 		Ticks:     h.ticks,
-	})
+	}
+	if adjust != nil {
+		adjust(&opts)
+		h.path = opts.Path
+	}
+	h.recorder = StartRecorder(opts)
 	t.Cleanup(func() { h.recorder.Stop() })
 	return h
 }
@@ -660,5 +672,143 @@ func TestRecorderDoesNotRewriteForEmptyResumeFlags(t *testing.T) {
 
 	if got := h.modTime(); !got.Equal(before) {
 		t.Fatalf("snapshot was rewritten at %v (was %v) for empty flags", got, before)
+	}
+}
+
+// Tabghostty: restore-scrollback — Final, called once by Stop with the final
+// snapshot's entries and the sessions they were made from (design D1, A3, A4).
+
+// finalRecorder records every Final call.
+type finalRecorder struct {
+	mu    sync.Mutex
+	calls [][]Recorded
+}
+
+func (f *finalRecorder) final(recorded []Recorded) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.calls = append(f.calls, recorded)
+}
+
+func (f *finalRecorder) get() [][]Recorded {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([][]Recorded(nil), f.calls...)
+}
+
+func withFinal(f *finalRecorder) func(*RecorderOpts) {
+	return func(o *RecorderOpts) { o.Final = f.final }
+}
+
+// checkFinal checks that Final was called once, with the entries of the
+// snapshot on disk paired with the sessions they were made from.
+func checkFinal(t *testing.T, h *recorderHarness, f *finalRecorder, wantIDs []string) {
+	t.Helper()
+	calls := f.get()
+	if len(calls) != 1 {
+		t.Fatalf("Final called %d times, want once", len(calls))
+	}
+	got := calls[0]
+	disk := h.load().Sessions
+	if len(got) != len(wantIDs) || len(disk) != len(wantIDs) {
+		t.Fatalf("Final got %+v with snapshot %+v, want %d entries", got, disk, len(wantIDs))
+	}
+	entries := make([]Entry, len(got))
+	for i, r := range got {
+		if r.SessionID != wantIDs[i] {
+			t.Fatalf("entry %d session = %q, want %q", i, r.SessionID, wantIDs[i])
+		}
+		entries[i] = r.Entry
+	}
+	if !entriesEqual(entries, disk) {
+		t.Fatalf("Final entries = %+v, want the snapshot on disk %+v", entries, disk)
+	}
+}
+
+func TestRecorderStopCallsFinalWithTheWrittenEntries(t *testing.T) {
+	f := &finalRecorder{}
+	h := newRecorderHarnessWith(t, []Observed{{ID: "s1", Order: 0, Cwd: "/a", Agent: "claude"}}, withFinal(f))
+	h.tick()
+
+	// The final comparison writes a changed set: an exited tab and a tab with
+	// no directory are left out, and the IDs follow the entries.
+	h.setObserved([]Observed{
+		{ID: "s1", Order: 0, Cwd: "/a", Agent: "claude"},
+		{ID: "s2", Order: 1, Cwd: "/b", Exited: true},
+		{ID: "s3", Order: 2, Cwd: ""},
+		{ID: "s4", Order: 3, Cwd: "/d", Memo: "ビルド"},
+	})
+	h.recorder.Stop()
+
+	checkFinal(t, h, f, []string{"s1", "s4"})
+	if got := f.get()[0]; got[1].Order != 3 || got[1].Kind != KindShell || got[1].Memo != "ビルド" {
+		t.Fatalf("second entry = %+v, want the shell tab at order 3", got[1])
+	}
+}
+
+func TestRecorderStopCallsFinalWhenNothingChanged(t *testing.T) {
+	f := &finalRecorder{}
+	h := newRecorderHarnessWith(t, []Observed{
+		{ID: "s1", Order: 0, Cwd: "/a"},
+		{ID: "s2", Order: 1, Cwd: "/b", Agent: "codex"},
+	}, withFinal(f))
+	h.tick()
+	before := h.modTime()
+
+	h.clock.Advance(time.Minute)
+	h.recorder.Stop()
+
+	if got := h.modTime(); !got.Equal(before) {
+		t.Fatal("the final comparison rewrote an unchanged snapshot")
+	}
+	checkFinal(t, h, f, []string{"s1", "s2"})
+}
+
+// When the final snapshot cannot be written, the snapshot on disk does not
+// list what Final would save screens for, so Final is not called.
+func TestRecorderStopSkipsFinalWhenTheWriteFails(t *testing.T) {
+	blocker := filepath.Join(t.TempDir(), "file")
+	if err := os.WriteFile(blocker, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	f := &finalRecorder{}
+	h := newRecorderHarnessWith(t, []Observed{{ID: "s1", Order: 0, Cwd: "/a"}}, func(o *RecorderOpts) {
+		o.Path = filepath.Join(blocker, "restore.json")
+		o.Final = f.final
+	})
+
+	h.recorder.Stop()
+
+	if calls := f.get(); len(calls) != 0 {
+		t.Fatalf("Final called %d times after a failed write, want never", len(calls))
+	}
+}
+
+func TestRecorderTicksDoNotCallFinal(t *testing.T) {
+	f := &finalRecorder{}
+	h := newRecorderHarnessWith(t, []Observed{{ID: "s1", Order: 0, Cwd: "/a"}}, withFinal(f))
+
+	h.ticks <- time.Now()
+	h.setObserved([]Observed{{ID: "s1", Order: 0, Cwd: "/moved"}})
+	h.ticks <- time.Now()
+	// A send proceeds only once the loop is back at its select, so the ticks
+	// before it have completed.
+	h.ticks <- time.Now()
+
+	if calls := f.get(); len(calls) != 0 {
+		t.Fatalf("Final called %d times by ticks, want never", len(calls))
+	}
+	h.recorder.Stop()
+	h.recorder.Stop()
+	checkFinal(t, h, f, []string{"s1"})
+}
+
+func TestRecorderStopWithoutFinal(t *testing.T) {
+	h := newRecorderHarness(t, []Observed{{ID: "s1", Order: 0, Cwd: "/a"}})
+
+	h.recorder.Stop()
+
+	if snap := h.load(); len(snap.Sessions) != 1 || snap.Sessions[0].Cwd != "/a" {
+		t.Fatalf("snapshot = %+v, want the final write without Final", snap.Sessions)
 	}
 }

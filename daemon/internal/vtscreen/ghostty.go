@@ -38,6 +38,12 @@ func CaptureSupported() bool {
 	return true
 }
 
+// FinalExportSupported reports whether this build's screen model can write its screen and
+// scrollback out at shutdown (FinalExporter). Tabghostty: restore-scrollback design D2.
+func FinalExportSupported() bool {
+	return true
+}
+
 const (
 	// continuationMaxBytes bounds the unfinished escape sequence or UTF-8 character the terminal
 	// keeps for snapshots. It covers a Kitty graphics chunk and ordinary OSC 52 / OSC 8 strings;
@@ -149,7 +155,70 @@ var (
 	_ TerminalEncoder        = (*ghosttyScreen)(nil)
 	_ TerminalMemoryReporter = (*ghosttyScreen)(nil)
 	_ Capturer               = (*ghosttyScreen)(nil)
+	_ FinalExporter          = (*ghosttyScreen)(nil)
 )
+
+// leaveAlternateScreen switches a terminal back to the primary screen, whichever of ?1049h,
+// ?1047h or ?47h entered the alternate one (restore-scrollback tasks 1.1 (c)).
+var leaveAlternateScreen = []byte("\x1b[?1049l")
+
+// ExportFinalVT writes the primary screen and its scrollback out with libghostty's VT formatter,
+// without extras (FinalExporter). The formatter's output already has CRLF line breaks, includes
+// the scrollback without a selection, and reads compressed scrollback (restore-scrollback design
+// D2「tasks 1 で確かめた結果」).
+func (s *ghosttyScreen) ExportFinalVT() (out []byte, err error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closed || !s.available {
+		return nil, ErrUnavailable
+	}
+	defer func() {
+		if rec := recover(); rec != nil {
+			s.markUnavailableLocked("panic", rec)
+			out, err = nil, ErrUnavailable
+		}
+	}()
+	// The terminal may be switched to the primary screen below, so the model's state no longer
+	// matches what the session showed: nothing reads it again, whatever the outcome.
+	defer s.retireLocked()
+	screen, err := s.term.ActiveScreen()
+	if err != nil {
+		return nil, err
+	}
+	if screen == libghostty.ScreenAlternate {
+		s.term.VTWrite(leaveAlternateScreen)
+		if screen, err = s.term.ActiveScreen(); err != nil {
+			return nil, err
+		}
+		if screen == libghostty.ScreenAlternate {
+			return nil, ErrUnavailable
+		}
+	}
+	f, err := libghostty.NewFormatter(s.term,
+		libghostty.WithFormatterFormat(libghostty.FormatterFormatVT),
+		libghostty.WithFormatterExtras(libghostty.FormatterExtrasNone),
+		libghostty.WithFormatterUnwrap(true),
+		libghostty.WithFormatterTrim(true),
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	out, err = f.Format()
+	if err != nil {
+		return nil, fmt.Errorf("vtscreen: format final screen: %w", err)
+	}
+	return out, nil
+}
+
+// retireLocked makes the model unavailable on purpose, without logging a failure, and stops idle
+// compression. Close still releases the terminal.
+func (s *ghosttyScreen) retireLocked() {
+	s.available = false
+	if s.compressTimer != nil {
+		s.compressTimer.Stop()
+	}
+}
 
 // KeepsScrollback reports whether the terminal keeps scrollback (Capturer).
 func (s *ghosttyScreen) KeepsScrollback() bool {

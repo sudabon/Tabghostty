@@ -86,6 +86,40 @@ import Testing
         #expect(observed == [false, true, false])
     }
 
+    // restore-scrollback: 「画面とスクロールバックも復元する」は restore.scrollback だけを送り、失敗したら戻す。
+    @Test func scrollbackPatchSendsOnlyThatKeyAndRollsBackOnFailure() async throws {
+        let failing = OSAllocatedUnfairLock(initialState: false)
+        let server = try MockHTTPServer { request in
+            guard request.method == "PATCH", request.path == "/api/config" else { return .text(404, "Not Found", "") }
+            guard !failing.withLock({ $0 }) else { return .text(400, "Bad Request", "restore: invalid\n") }
+            var response = Self.json(request.body) ?? [:]
+            response["port"] = 8643
+            let data = try! JSONSerialization.data(withJSONObject: response)
+            return .json(200, String(decoding: data, as: UTF8.self))
+        }
+        try await server.start()
+        defer { server.stop() }
+        let client = RESTClient(port: server.port, token: token)
+        let store = ConfigStore(settings: ClientSettings(general: GeneralSettings(restoreScrollback: false)), api: client)
+        let editor = ConfigEditor(store: store, api: client)
+        var observed: [Bool?] = []
+        store.observe([.restoreScrollback]) { settings, _ in observed.append(settings.general.restoreScrollback) }
+
+        try await editor.apply(ConfigPatch(restore: .init(scrollback: true)))
+        let bodies = server.requests.map { Self.json($0.body) ?? [:] }
+        #expect(bodies.count == 1)
+        #expect(bodies.first as? [String: [String: Bool]] == ["restore": ["scrollback": true]])
+        #expect(store.committed.general.restoreScrollback == true)
+
+        failing.withLock { $0 = true }
+        await #expect(throws: (any Error).self) {
+            try await editor.apply(ConfigPatch(restore: .init(scrollback: false)))
+        }
+        #expect(store.settings.general.restoreScrollback == true)
+        #expect(store.committed.general.restoreScrollback == true)
+        #expect(observed == [true, false, true])
+    }
+
     // 最後の読み直しが失敗していたら、手元の値から作った全体（key_bindings、notification.commands）では上書きしない。
     // ほかの項目は送る。読み直せたら、また送れる。
     @Test func wholeValuePatchesAreRefusedWhileTheSettingsMayBeStale() async throws {

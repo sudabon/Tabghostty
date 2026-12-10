@@ -192,6 +192,82 @@ private func allTexts(in view: NSView) -> [String] {
         #expect(pane.restoreShellTabsHint.isHidden)
     }
 
+    // restore-scrollback tasks 4.3 — spec: settings-window「Scrollback restore option in the General category」。
+    // Scenario: Off by default / Turn on scrollback restore / Save fails — 保存した値（既定はオフ）を出し、
+    // チェックすると restore.scrollback: true だけを送り、失敗したら戻ってエラーを出す。説明は平文で保存することを言う。
+    @Test func scrollbackToggleReflectsPersistsAndRollsBack() async throws {
+        let harness = SettingsHarness(ClientSettings(general: GeneralSettings(
+            restoreEnabled: true, restoreShellTabs: true, restoreScrollback: false
+        )))
+        let pane = harness.window.generalPane
+        #expect(pane.restoreScrollbackCheckbox.title == "画面とスクロールバックも復元する")
+        #expect(pane.restoreScrollbackCheckbox.state == .off)
+        #expect(pane.restoreScrollbackCheckbox.isEnabled)
+        #expect(pane.restoreScrollbackHint.isHidden)
+        let texts = allTexts(in: pane.view)
+        #expect(texts.contains {
+            $0.contains("~/Library/Application Support/Tabghostty/restore-screens") && $0.contains("平文")
+                && $0.contains("2 MiB") && $0.contains("削除")
+        })
+        // 「シェルのタブも復元する」の下に置く。
+        let shellTabs = texts.firstIndex(of: "シェルのタブも復元する") ?? Int.max
+        let scrollback = texts.firstIndex(of: "画面とスクロールバックも復元する") ?? -1
+        #expect(scrollback > shellTabs)
+
+        await pane.setRestoreScrollback(true)
+        #expect(harness.api.patches == [ConfigPatch(restore: .init(scrollback: true))])
+        #expect(pane.restoreScrollbackCheckbox.state == .on)
+        #expect(harness.config.settings.general.restoreScrollback == true)
+        #expect(harness.config.settings.general.restoreShellTabs == true)
+
+        harness.api.failure = "保存に失敗しました"
+        await pane.setRestoreScrollback(false)
+        #expect(pane.restoreScrollbackCheckbox.state == .on)
+        #expect(harness.config.settings.general.restoreScrollback == true)
+        #expect(pane.restoreError.stringValue == "保存に失敗しました")
+        #expect(!pane.restoreError.isHidden)
+    }
+
+    // Scenario: Restore turned off — restore.enabled がオフの間は、保存した値のまま選べない。オンにすると選べる。
+    @Test func scrollbackToggleIsDisabledWhileRestoreIsOff() async throws {
+        let harness = SettingsHarness(ClientSettings(general: GeneralSettings(restoreEnabled: false, restoreScrollback: true)))
+        let pane = harness.window.generalPane
+        #expect(pane.restoreScrollbackCheckbox.state == .on)
+        #expect(!pane.restoreScrollbackCheckbox.isEnabled)
+
+        await pane.setRestoreEnabled(true)
+        #expect(pane.restoreScrollbackCheckbox.isEnabled)
+        #expect(pane.restoreScrollbackCheckbox.state == .on)
+    }
+
+    // Scenario: Older daemon — restore.scrollback を返さないデーモンでは選べず、ヒントを出し、何も送らない。
+    @Test func scrollbackToggleIsDisabledAndSendsNothingWithAnOlderDaemon() async throws {
+        let harness = SettingsHarness(ClientSettings(general: GeneralSettings(
+            restoreEnabled: true, restoreShellTabs: true, restoreScrollback: nil
+        )))
+        let pane = harness.window.generalPane
+        #expect(!pane.restoreScrollbackCheckbox.isEnabled)
+        #expect(pane.restoreScrollbackCheckbox.state == .off)
+        #expect(!pane.restoreScrollbackHint.isHidden)
+        #expect(pane.restoreScrollbackHint.stringValue.contains("デーモンを更新"))
+        // 「シェルのタブも復元する」はそのまま選べる。
+        #expect(pane.restoreShellTabsCheckbox.isEnabled)
+        #expect(pane.restoreShellTabsHint.isHidden)
+
+        click(pane.restoreScrollbackCheckbox)
+        await pane.setRestoreScrollback(true)
+        await Task.yield()
+        #expect(harness.api.patches.isEmpty)
+        #expect(pane.restoreScrollbackCheckbox.state == .off)
+
+        // 新しいデーモンにつなぎ直して読み直すと、選べるようになる。
+        harness.api.server.general.restoreScrollback = false
+        await harness.config.reload()
+        #expect(pane.restoreScrollbackCheckbox.isEnabled)
+        #expect(pane.restoreScrollbackCheckbox.state == .off)
+        #expect(pane.restoreScrollbackHint.isHidden)
+    }
+
     // add-automation-cli tasks 9.3 — spec: settings-window「Automation permission in the General category」。
     // Scenario: Turn off automation — 外すと automation.enabled: false だけを送る。説明は「何を拒否するか」と、防御ではないことを言う。
     @Test func automationToggleSendsOnlyAutomationEnabled() async throws {

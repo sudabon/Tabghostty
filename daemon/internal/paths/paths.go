@@ -82,6 +82,17 @@ func RestorePath() (string, error) {
 	return filepath.Join(dir, "restore.json"), nil
 }
 
+// RestoreScreensDir holds each recorded tab's screen and scrollback, saved at
+// a graceful shutdown when restore.scrollback is on and removed after the next
+// restore pass (<order>.vt). Tabghostty: restore-scrollback design D4.
+func RestoreScreensDir() (string, error) {
+	dir, err := SupportDir()
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(dir, "restore-screens"), nil
+}
+
 func BashIntegrationPath() (string, error) {
 	dir, err := SupportDir()
 	if err != nil {

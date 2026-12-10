@@ -245,6 +245,14 @@ type CreateOpts struct {
 	// own check goroutine, in the order the reports were read; nil means
 	// reports are not checked. Tabghostty: add-precise-agent-resume.
 	OnProgramResume func(*Session, osc.Event)
+	// Preamble is recorded as the start of the session's output, before
+	// anything its shell writes: in the ring buffer and the screen model, so
+	// both a replay and a terminal snapshot attach show it. It is not the
+	// shell's output: it is not parsed for OSC events, not passed to
+	// OnOutput (agent detection, clients), and not numbered as a chunk.
+	// Restore uses it for the tab's saved screen. Tabghostty:
+	// restore-scrollback design D5.
+	Preamble []byte
 }
 
 func Create(opts CreateOpts) (*Session, error) {
@@ -322,6 +330,13 @@ func Create(opts CreateOpts) (*Session, error) {
 		resume:               resume.NewStore(),
 	}
 
+	if len(opts.Preamble) > 0 {
+		// readLoop has not started, so this lands before any shell output
+		// (which waits in the PTY) and needs no feedMu. Tabghostty:
+		// restore-scrollback design D5.
+		s.Ring.Write(opts.Preamble)
+		s.feedScreen(opts.Preamble)
+	}
 	s.startResumeWorker(opts.OnProgramResume)
 	go s.readLoop()
 	go s.waitLoop()
@@ -790,6 +805,25 @@ func (s *Session) feedScreen(chunk []byte) {
 		return
 	}
 	_ = scr.Feed(bytes.Clone(chunk))
+}
+
+// ExportFinalScreen writes the session's screen and scrollback out as VT text
+// for restore (vtscreen.FinalExporter), under feedMu so it reflects exactly the
+// output recorded so far. Exporting leaves the session's screen model
+// unusable, so it is only for a daemon that is stopping. ErrScreenUnavailable
+// means the session has no model that can export. Tabghostty:
+// restore-scrollback design D2.
+func (s *Session) ExportFinalScreen() ([]byte, error) {
+	s.feedMu.Lock()
+	defer s.feedMu.Unlock()
+	s.mu.Lock()
+	scr := s.screen
+	s.mu.Unlock()
+	exp, ok := scr.(vtscreen.FinalExporter)
+	if !ok {
+		return nil, ErrScreenUnavailable
+	}
+	return exp.ExportFinalVT()
 }
 
 func (s *Session) ScreenSnapshot(opts vtscreen.SnapshotOptions) vtscreen.Snapshot {
