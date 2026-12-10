@@ -128,6 +128,7 @@ final class MockSessionAPI: SessionAPI, @unchecked Sendable {
     var onCreate: @Sendable () -> SessionInfo = { SessionInfo(id: "created") }
     var onRestart: @Sendable (String) -> SessionInfo = { _ in SessionInfo(id: "restarted") }
     var onDuplicate: @Sendable (String) -> SessionInfo = { _ in SessionInfo(id: "duplicated") }
+    var onReopen: @Sendable () throws -> SessionInfo = { SessionInfo(id: "reopened") }
     /// 失敗させる操作（`calls` に記録する名前の先頭。"mute" など）。
     var failing: Set<String> = []
 
@@ -155,6 +156,11 @@ final class MockSessionAPI: SessionAPI, @unchecked Sendable {
 
     func deleteSession(id: String) async throws {
         try record("delete:\(id)", kind: "delete")
+    }
+
+    func reopenClosedSession() async throws -> SessionInfo {
+        try record("reopen", kind: "reopen")
+        return try onReopen()
     }
 
     func updateSessionMemo(id: String, memo: String) async throws -> SessionInfo {
@@ -491,5 +497,83 @@ final class MockSessionAPI: SessionAPI, @unchecked Sendable {
         #expect(capsWhileDisconnected == [])
         #expect(coordinator.store.capabilities.isEmpty)
         #expect(coordinator.store.sessions.map(\.id) == ["s1"])
+    }
+
+    // MARK: - 閉じたタブを開く（spec: undo-close-tab「Reopen a closed tab from the app」）
+
+    // Scenario: Reopen and select — 戻ったタブは、デーモンの `sessions` で一覧に入ったときにアクティブになる。
+    @Test func reopenedTabBecomesActiveOnceListed() async throws {
+        let daemon = try MockDaemon(
+            sessions: [MockDaemon.session("s1")],
+            helloCaps: { _ in ["undo_close"] }
+        ) { sid, _ in [MockDaemon.replay(sid, "I am \(sid)", done: true)] }
+        try await daemon.start()
+        defer { daemon.stop() }
+        let api = MockSessionAPI()
+        api.onReopen = { SessionInfo(id: "closed") }
+        let coordinator = makeCoordinator(port: daemon.server.port, api: api)
+        await coordinator.start()
+        defer { Task { await coordinator.stop() } }
+        #expect(await waitUntil { await self.screen(coordinator) == "I am s1" })
+        #expect(coordinator.canReopenClosedSession)
+
+        await coordinator.reopenClosedSession()
+        #expect(api.recorded == ["reopen"])
+        // まだ一覧に無いので、アクティブは変わらない。
+        #expect(coordinator.store.activeSessionID == "s1")
+
+        daemon.setSessions([MockDaemon.session("closed"), MockDaemon.session("s1")])
+        #expect(await waitUntil { await self.screen(coordinator) == "I am closed" })
+        #expect(coordinator.store.activeSessionID == "closed")
+    }
+
+    // Scenario: Nothing to reopen — 404 ならアクティブを変えず、戻せるタブが無いことを短く知らせる。
+    @Test func nothingToReopenKeepsTheActiveTabAndSaysSo() async throws {
+        let daemon = try MockDaemon(
+            sessions: [MockDaemon.session("s1")],
+            helloCaps: { _ in ["undo_close"] }
+        ) { sid, _ in [MockDaemon.replay(sid, "I am \(sid)", done: true)] }
+        try await daemon.start()
+        defer { daemon.stop() }
+        let api = MockSessionAPI()
+        api.onReopen = {
+            throw RESTError(method: "POST", path: "/api/sessions/reopen-closed", status: 404, detail: "no closed tab to reopen")
+        }
+        let coordinator = makeCoordinator(port: daemon.server.port, api: api)
+        var messages: [String] = []
+        coordinator.onTransientMessage = { messages.append($0) }
+        await coordinator.start()
+        defer { Task { await coordinator.stop() } }
+        #expect(await waitUntil { await self.screen(coordinator) == "I am s1" })
+
+        await coordinator.reopenClosedSession()
+        #expect(api.recorded == ["reopen"])
+        #expect(messages == [SessionCoordinator.nothingToReopenMessage])
+        #expect(coordinator.store.activeSessionID == "s1")
+
+        // ほかの失敗はエラーとして知らせる。
+        api.onReopen = { throw MockSessionAPI.Failure(message: "reopen failed") }
+        await coordinator.reopenClosedSession()
+        #expect(messages.last == "reopen failed")
+        #expect(coordinator.store.activeSessionID == "s1")
+    }
+
+    // Scenario: Older daemon — `hello` を送らないデーモンには、要求を送らない。
+    @Test func aDaemonWithoutUndoCloseGetsNoReopenRequest() async throws {
+        let daemon = try MockDaemon(sessions: [MockDaemon.session("s1")]) { sid, _ in
+            [MockDaemon.replay(sid, "I am \(sid)", done: true)]
+        }
+        try await daemon.start()
+        defer { daemon.stop() }
+        let api = MockSessionAPI()
+        let coordinator = makeCoordinator(port: daemon.server.port, api: api)
+        await coordinator.start()
+        defer { Task { await coordinator.stop() } }
+        #expect(await waitUntil { await self.screen(coordinator) == "I am s1" })
+
+        #expect(!coordinator.canReopenClosedSession)
+        await coordinator.reopenClosedSession()
+        #expect(api.recorded.isEmpty)
+        #expect(coordinator.store.activeSessionID == "s1")
     }
 }

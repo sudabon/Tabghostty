@@ -80,6 +80,19 @@ import TerminalUI
         #expect(!AppDelegate().validateMenuItem(item))
     }
 
+    // spec: keyboard-shortcuts「Reopen closed tab shortcut」— File メニューの「閉じたタブを開く」（Command-Shift-T）。
+    // 起動中・起動失敗の画面（`shell` が無い）では押せない。
+    @Test func fileMenuReopensTheClosedTabWithCommandShiftT() throws {
+        let menu = AppMenu.make()
+        let file = try #require(menu.items.compactMap(\.submenu).first { $0.title == "File" })
+        let item = try #require(file.items.first { $0.title == "閉じたタブを開く" })
+        #expect(item.keyEquivalent == "t")
+        #expect(item.keyEquivalentModifierMask == [.command, .shift])
+        #expect(item.action == #selector(TabMenuActions.reopenClosedTab(_:)))
+        #expect(item.target == nil)
+        #expect(!AppDelegate().validateMenuItem(item))
+    }
+
     // spec: settings-window「Settings window layout」— Command-, で設定画面を開く。接続する前は押せない。
     @Test func appMenuOpensSettingsWithCommandComma() throws {
         let menu = AppMenu.make()

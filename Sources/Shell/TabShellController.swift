@@ -355,6 +355,22 @@ public final class TabShellController {
         }
     }
 
+    /// 「閉じたタブを開く」が使えるか: 接続が `undo_close` を宣言していて、メモの編集シートや確認のシートを開いていない
+    /// （spec: keyboard-shortcuts「Reopen closed tab shortcut」）。戻せるタブがあるかはデーモンに聞くまで分からないので見ない。
+    public var canReopenClosedTab: Bool {
+        coordinator.canReopenClosedSession && !isModalOpen
+    }
+
+    /// 最も新しく閉じたタブを戻し、アクティブにして端末にフォーカスを移す（spec: undo-close-tab「Reopen a closed tab
+    /// from the app」）。使えないときは何も送らない。
+    public func reopenClosedTab() {
+        guard canReopenClosedTab else { return }
+        Task {
+            await coordinator.reopenClosedSession()
+            focusTerminal()
+        }
+    }
+
     /// タブを閉じる。`confirm_close_running` が有効で実行中なら、先に確かめる。
     public func requestClose(_ id: String) {
         guard let session = coordinator.store.sessions.first(where: { $0.id == id }) else { return }

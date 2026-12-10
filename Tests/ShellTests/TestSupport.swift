@@ -69,6 +69,7 @@ final class FakeSessionAPI: SessionAPI, @unchecked Sendable {
     func restartSession(id: String) async throws -> SessionInfo { record("restart:\(id)"); return SessionInfo(id: "restarted") }
     func duplicateSession(id: String) async throws -> SessionInfo { record("duplicate:\(id)"); return SessionInfo(id: "duplicated") }
     func deleteSession(id: String) async throws { record("delete:\(id)") }
+    func reopenClosedSession() async throws -> SessionInfo { record("reopen"); return SessionInfo(id: "reopened") }
     func updateSessionMemo(id: String, memo: String) async throws -> SessionInfo { record("memo:\(id):\(memo)"); return SessionInfo(id: id) }
     func setSessionNotificationsMuted(id: String, muted: Bool) async throws -> SessionInfo {
         record("mute:\(id):\(muted)")

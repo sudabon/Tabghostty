@@ -196,6 +196,9 @@ func (s *Server) routes(static http.Handler) {
 	s.mux.HandleFunc("POST /api/sessions/{id}/restart", s.handleRestartSession)
 	s.mux.HandleFunc("PATCH /api/sessions/{id}", s.handlePatchSession)
 	s.mux.HandleFunc("DELETE /api/sessions/{id}", s.handleDeleteSession)
+	// Tabghostty: add-undo-close-tab design D8 (api.go).
+	s.mux.HandleFunc("POST /api/sessions/reopen-closed", s.handleReopenClosed)
+	s.mux.HandleFunc("GET /api/sessions/closed", s.handleListClosed)
 	s.mux.HandleFunc("PUT /api/sessions/order", s.handleReorderSessions)
 	s.mux.HandleFunc("GET /api/sessions/{id}/state-snapshot", s.handleStateSnapshot)
 	s.mux.HandleFunc("POST /api/sessions/{id}/notify", s.handleSessionNotify)

@@ -315,6 +315,11 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValid
         shell?.createTab()
     }
 
+    /// 閉じたタブを開く（spec: keyboard-shortcuts「Reopen closed tab shortcut」）。
+    @objc public func reopenClosedTab(_ sender: Any?) {
+        shell?.reopenClosedTab()
+    }
+
     @objc public func selectTabFromMenu(_ sender: Any?) {
         guard let item = sender as? NSMenuItem else { return }
         // 無い位置なら何もしない。
@@ -338,6 +343,9 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValid
             return !shell.isModalOpen
         case #selector(newTab(_:)), #selector(toggleTabSidebar(_:)), #selector(openSettings(_:)):
             return shell != nil
+        case #selector(reopenClosedTab(_:)):
+            // 起動中・起動失敗の画面、`undo_close` の無い接続（古いデーモン・切断中）、シートを開いている間は押せない。
+            return shell?.canReopenClosedTab ?? false
         case #selector(selectTabFromMenu(_:)):
             return shell?.canSelectTab(atPosition: menuItem.tag) ?? false
         default:
@@ -350,6 +358,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValid
 @MainActor
 @objc protocol TabMenuActions {
     func newTab(_ sender: Any?)
+    func reopenClosedTab(_ sender: Any?)
     func selectTabFromMenu(_ sender: Any?)
     func toggleTabSidebar(_ sender: Any?)
     func toggleAttentionSwitcher(_ sender: Any?)
@@ -405,12 +414,17 @@ enum AppMenu {
         return mainMenu
     }
 
-    /// File メニュー（Command-N で新しいタブ）。
+    /// File メニュー（Command-N で新しいタブ、Command-Shift-T で閉じたタブを開く）。
     static func makeFileItem() -> NSMenuItem {
         let fileItem = NSMenuItem()
         let fileMenu = NSMenu(title: "File")
         fileItem.submenu = fileMenu
         fileMenu.addItem(withTitle: "新規タブ", action: #selector(TabMenuActions.newTab(_:)), keyEquivalent: "n")
+        // spec: keyboard-shortcuts「Reopen closed tab shortcut」。メニューのキー等価物なので、端末には何も送らない。
+        let reopen = fileMenu.addItem(
+            withTitle: "閉じたタブを開く", action: #selector(TabMenuActions.reopenClosedTab(_:)), keyEquivalent: "t"
+        )
+        reopen.keyEquivalentModifierMask = [.command, .shift]
         return fileItem
     }
 

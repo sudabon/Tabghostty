@@ -108,6 +108,9 @@ func (s *Server) handlePatchSession(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, s.hub.manager.SessionInfo(sess))
 }
 
+// handleDeleteSession closes a session for the user. Since add-undo-close-tab
+// the daemon may keep it hidden and reopenable for a while; the response is
+// the same either way.
 func (s *Server) handleDeleteSession(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	if err := s.hub.manager.Delete(id); err != nil {
@@ -115,6 +118,30 @@ func (s *Server) handleDeleteSession(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
+}
+
+// handleReopenClosed reopens the most recently closed tab: the same session
+// when it is still hidden, a new one from the recently closed list otherwise.
+// Tabghostty: add-undo-close-tab design D8 (undo-close-tab「Reopen the most
+// recently closed tab」).
+func (s *Server) handleReopenClosed(w http.ResponseWriter, r *http.Request) {
+	sess, err := s.hub.manager.ReopenClosed()
+	if errors.Is(err, session.ErrNothingToReopen) {
+		http.Error(w, err.Error(), http.StatusNotFound)
+		return
+	}
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
+	writeJSON(w, http.StatusOK, s.hub.manager.SessionInfo(sess))
+}
+
+// handleListClosed lists the hidden sessions and the recently closed tabs,
+// most recently closed first, without the content of any resume record.
+// Tabghostty: add-undo-close-tab design D8 (undo-close-tab「List closed tabs」).
+func (s *Server) handleListClosed(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, http.StatusOK, map[string]any{"closed": s.hub.manager.ClosedTabs()})
 }
 
 func (s *Server) handleReorderSessions(w http.ResponseWriter, r *http.Request) {

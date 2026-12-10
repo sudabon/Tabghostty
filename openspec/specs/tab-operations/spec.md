@@ -63,17 +63,22 @@ Clicking a tab SHALL make it the active session, show its terminal immediately w
 
 ### Requirement: Close a tab
 
-The context menu's close item SHALL close the session with `DELETE /api/sessions/{id}`. When `confirm_close_running` is true (the default) and the session's state is `running`, the client SHALL first ask "このタブは実行中です。閉じますか？" and close only if the user confirms. When the active tab is closed, the active session SHALL be chosen by the active-session selection rule.
+The context menu's close item SHALL close the session with `DELETE /api/sessions/{id}`. When `confirm_close_running` is true (the default) and the session's state is `running`, the client SHALL first ask "このタブは実行中です。閉じますか？" and send the request only if the user confirms; the confirmation SHALL be the same whether the daemon then ends the session or keeps it reopenable for a while (undo-close-tab). The tab SHALL leave the sidebar when the daemon's `sessions` broadcast no longer lists it. When the active tab is closed, the active session SHALL be chosen by the active-session selection rule.
 
 #### Scenario: Confirm running
 
 - **WHEN** the user closes a tab running `npm run dev`
-- **THEN** a confirmation sheet appears and the session is deleted only after the user confirms
+- **THEN** a confirmation sheet appears and the close request is sent only after the user confirms
 
 #### Scenario: Idle tab
 
 - **WHEN** the user closes an idle tab
-- **THEN** it is deleted without confirmation
+- **THEN** it is closed without confirmation
+
+#### Scenario: Closed tab can be reopened
+
+- **WHEN** the connected daemon announces `undo_close` and the user closes a running tab after confirming
+- **THEN** the tab leaves the sidebar, and choosing 閉じたタブを開く within the grace period brings it back with its processes still running
 
 ### Requirement: Reorder tabs by dragging
 
@@ -135,7 +140,7 @@ Choosing 通知 in the context menu SHALL toggle the session's `notifications_mu
 
 ### Requirement: Behavior when the last tab closes
 
-When the number of sessions changes from one or more to zero and `quit_when_no_tabs` is true (the default), the app SHALL close its window and quit, leaving the daemon running. When `quit_when_no_tabs` is false, the window SHALL show "すべてのタブを閉じました" with a "＋ 新規タブ" action.
+When the number of sessions changes from one or more to zero and `quit_when_no_tabs` is true (the default), the app SHALL close its window and quit, leaving the daemon running. When `quit_when_no_tabs` is false, the window SHALL show "すべてのタブを閉じました" with a "＋ 新規タブ" action. Quitting this way SHALL NOT end sessions that the daemon keeps hidden after the close (undo-close-tab). When the app launches again, it SHALL NOT reopen hidden or recently closed tabs on its own: the startup bootstrap SHALL consider only the listed sessions, and the user SHALL be able to bring closed tabs back with 閉じたタブを開く.
 
 #### Scenario: Quit on last close
 
@@ -146,3 +151,37 @@ When the number of sessions changes from one or more to zero and `quit_when_no_t
 
 - **WHEN** the last tab closes and `quit_when_no_tabs` is false
 - **THEN** the empty state is shown and "＋ 新規タブ" creates a session
+
+#### Scenario: Relaunch within the grace period
+
+- **WHEN** the user closes the only tab, the app quits, and the user launches the app again within the grace period
+- **THEN** a new session is created in the home directory as on any launch with no sessions, the closed tab is not shown, and choosing 閉じたタブを開く brings it back with its earlier output
+
+#### Scenario: Reopen from the empty state
+
+- **WHEN** `quit_when_no_tabs` is false, the last tab is closed, and the user chooses 閉じたタブを開く
+- **THEN** the closed tab returns, becomes active, and the empty state is hidden
+
+### Requirement: Selection when other programs create tabs
+
+When a `sessions` list adds a session that this client did not create or ask to activate — for example one created by `tabghostty-daemon new` or by another client — the client SHALL keep its active session and its keyboard focus unchanged, as long as the active session is still listed. Such a session SHALL become active only through「Active session selection」when no active session remains, through the user selecting it, or through an `activate` frame (daemon-connection「Activate frame」). Handling an `activate` frame SHALL have the same effect as the user clicking that tab in「Select a tab」(its terminal is shown at once, its unread mark is cleared, and its terminal gets keyboard focus within the window), except that the client SHALL NOT bring its window or the application to the front.
+
+#### Scenario: Command-line tab does not take the selection
+
+- **WHEN** the user is typing in tab A and `tabghostty-daemon new --memo dev -- npm run dev` creates tab B
+- **THEN** tab B appears in the sidebar, tab A stays active, and keystrokes keep going to tab A
+
+#### Scenario: Focus requested
+
+- **WHEN** tab B has unread output and `tabghostty-daemon focus dev` resolves to tab B while Tabghostty is in the background
+- **THEN** tab B becomes active in Tabghostty's window with its unread mark cleared, and Tabghostty stays in the background
+
+#### Scenario: User and command line create tabs at the same time
+
+- **WHEN** the user presses Command-N and, before the daemon's broadcast arrives, `tabghostty-daemon new` creates another tab
+- **THEN** the tab created by Command-N becomes active and the other tab does not
+
+#### Scenario: No tab to keep
+
+- **WHEN** the app shows no sessions and `tabghostty-daemon new` creates one
+- **THEN** that session becomes active by「Active session selection」

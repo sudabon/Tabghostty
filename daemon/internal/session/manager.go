@@ -44,6 +44,19 @@ type Manager struct {
 	resumeSched agentdetect.Scheduler
 	resumeSub   func()
 	closeOnce   sync.Once
+
+	// hidden holds the sessions the user closed that are still in their grace
+	// period: they stay in sessions (so polling, detection, and Close still
+	// reach them) but not in order, and Get and List do not return them.
+	// closed is the recently closed list and closeSeq numbers close requests.
+	// onHide is told the ID of each session hidden. reopenSend types a
+	// reopened tab's command; nil means SendWhenReady.
+	// Tabghostty: add-undo-close-tab design D1, D3–D6 (undo.go).
+	hidden     map[string]*hiddenSession
+	closed     closedList
+	closeSeq   uint64
+	onHide     func(string)
+	reopenSend func(*Session, string)
 }
 
 func NewManager(cfg *config.Store, logger *log.Logger) *Manager {
@@ -90,6 +103,11 @@ func (m *Manager) Close() {
 func (m *Manager) close() {
 	close(m.stopFB)
 	m.mu.Lock()
+	// Tabghostty: add-undo-close-tab design D12. Hidden sessions are still in
+	// sessions, so they end with the rest below; no grace period may move
+	// one to the recently closed list once stopping has begun, and the list
+	// goes with the daemon's memory.
+	m.forgetClosedLocked()
 	resumeSub := m.resumeSub
 	m.resumeSub = nil
 	list := make([]*Session, 0, len(m.sessions))
@@ -155,7 +173,22 @@ func (m *Manager) enrich(info Info) Info {
 	return info
 }
 
+// Get returns a session clients can see. A hidden session (add-undo-close-tab)
+// is not returned, so every client-facing route treats it as unknown.
 func (m *Manager) Get(id string) (*Session, bool) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	if _, hidden := m.hidden[id]; hidden {
+		return nil, false
+	}
+	s, ok := m.sessions[id]
+	return s, ok
+}
+
+// lookup returns a session whether or not it is hidden. Only the manager's
+// own bookkeeping uses it: what keeps running while a session is hidden
+// (resume records) must still find it. Tabghostty: add-undo-close-tab D1.
+func (m *Manager) lookup(id string) (*Session, bool) {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
 	s, ok := m.sessions[id]
@@ -300,33 +333,12 @@ func (m *Manager) Restart(id string) (*Session, error) {
 
 	m.mu.Lock()
 	delete(m.sessions, id)
-	for i, oid := range m.order {
-		if oid == id {
-			m.order = append(m.order[:i], m.order[i+1:]...)
-			break
-		}
-	}
+	m.removeFromOrderLocked(id)
 	m.mu.Unlock()
 
 	m.mu.Lock()
 	// move new session to old order position
-	newOrder := make([]string, 0, len(m.order))
-	inserted := false
-	for _, oid := range m.order {
-		if oid == ns.ID {
-			continue
-		}
-		if !inserted && len(newOrder) == order {
-			newOrder = append(newOrder, ns.ID)
-			inserted = true
-		}
-		newOrder = append(newOrder, oid)
-	}
-	if !inserted {
-		newOrder = append(newOrder, ns.ID)
-	}
-	m.order = newOrder
-	m.reindexLocked()
+	m.moveToLocked(ns.ID, order)
 	onChange := m.onChange
 	m.mu.Unlock()
 	if onChange != nil {
@@ -357,7 +369,10 @@ func (m *Manager) PatchSession(id string, memo *string, notificationsMuted *bool
 	return s, nil
 }
 
-func (m *Manager) Delete(id string) error {
+// remove ends a visible session and forgets it: nothing is hidden or
+// remembered. It is what Delete did before add-undo-close-tab, and the path a
+// tab that closes on its own (close_tab_on_clean_exit) takes.
+func (m *Manager) remove(id string) error {
 	s, ok := m.Get(id)
 	if !ok {
 		return fmt.Errorf("session not found")
@@ -366,12 +381,7 @@ func (m *Manager) Delete(id string) error {
 	m.dropDetector(id)
 	m.mu.Lock()
 	delete(m.sessions, id)
-	for i, oid := range m.order {
-		if oid == id {
-			m.order = append(m.order[:i], m.order[i+1:]...)
-			break
-		}
-	}
+	m.removeFromOrderLocked(id)
 	m.reindexLocked()
 	onChange := m.onChange
 	m.mu.Unlock()
@@ -388,8 +398,14 @@ func (m *Manager) Reorder(ids []string) error {
 		return fmt.Errorf("id count mismatch")
 	}
 	seen := map[string]bool{}
+	// Tabghostty: add-undo-close-tab. Only the listed sessions count, so a
+	// hidden session's ID is as unknown here as anywhere else.
+	visible := make(map[string]bool, len(m.order))
+	for _, id := range m.order {
+		visible[id] = true
+	}
 	for _, id := range ids {
-		if _, ok := m.sessions[id]; !ok {
+		if _, ok := m.sessions[id]; !ok || !visible[id] {
 			m.mu.Unlock()
 			return fmt.Errorf("unknown session %s", id)
 		}
@@ -417,6 +433,30 @@ func (m *Manager) reindexLocked() {
 			s.mu.Unlock()
 		}
 	}
+}
+
+// removeFromOrderLocked takes id out of the tab order and returns the position
+// it had, or -1 when it was not listed.
+func (m *Manager) removeFromOrderLocked(id string) int {
+	for i, oid := range m.order {
+		if oid == id {
+			m.order = append(m.order[:i], m.order[i+1:]...)
+			return i
+		}
+	}
+	return -1
+}
+
+// moveToLocked moves the listed session id to position pos, or last when the
+// list is shorter, and renumbers the tabs. An id that is not listed is left
+// alone. Restart and reopening a closed tab share it (add-undo-close-tab D6).
+func (m *Manager) moveToLocked(id string, pos int) {
+	if m.removeFromOrderLocked(id) < 0 {
+		return
+	}
+	pos = max(0, min(pos, len(m.order)))
+	m.order = append(m.order[:pos], append([]string{id}, m.order[pos:]...)...)
+	m.reindexLocked()
 }
 
 // shouldCloseTab decides whether an exited session's tab goes away. The rules
@@ -450,9 +490,16 @@ func (m *Manager) handleExit(s *Session) {
 	s.ProgramStatus().OnExit()
 	// Tabghostty: add-precise-agent-resume. No report can arrive any more.
 	s.stopResume()
+	// Tabghostty: add-undo-close-tab design D3. A hidden session goes to the
+	// recently closed list at once; the session list does not change, so
+	// no state or sessions frame goes out.
+	if m.retireHidden(s) {
+		return
+	}
 	cfg := m.cfg.Get()
 	if shouldCloseTab(s.Info(), cfg.CloseTabOnCleanExit) {
-		_ = m.Delete(s.ID)
+		// Closed on its own: neither hidden nor remembered.
+		_ = m.remove(s.ID)
 		return
 	}
 	m.dropDetector(s.ID)

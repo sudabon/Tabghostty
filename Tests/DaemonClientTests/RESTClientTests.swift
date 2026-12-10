@@ -234,4 +234,38 @@ import Testing
         #expect(error?.status == 401)
         #expect(error?.localizedDescription.contains(token) == false)
     }
+
+    // spec: undo-close-tab「Reopen the most recently closed tab」— `POST /api/sessions/reopen-closed` で戻ったセッションを読む。
+    @Test func reopenClosedSessionPostsAndReadsTheSession() async throws {
+        let server = try MockHTTPServer { request in
+            switch (request.method, request.path) {
+            case ("POST", "/api/sessions/reopen-closed"):
+                return .json(200, Self.sessionJSON)
+            default:
+                return .text(404, "Not Found", "not found")
+            }
+        }
+        try await server.start()
+        defer { server.stop() }
+        let client = RESTClient(port: server.port, token: token)
+
+        let reopened = try await client.reopenClosedSession()
+        #expect(reopened.id == "s-new")
+        #expect(reopened.state == "starting")
+        let requests = server.requests
+        #expect(requests.map { "\($0.method) \($0.path)" } == ["POST /api/sessions/reopen-closed"])
+        #expect(requests.first?.headers["authorization"] == "Bearer \(token)")
+    }
+
+    // Scenario: Nothing to reopen — 戻せるものが無い 404 は、`RESTError.status` で見分けられる。
+    @Test func reopenWithNothingClosedIsA404() async throws {
+        let server = try MockHTTPServer { _ in .text(404, "Not Found", "no closed tab to reopen\n") }
+        try await server.start()
+        defer { server.stop() }
+        let client = RESTClient(port: server.port, token: token)
+
+        let error = await #expect(throws: RESTError.self) { _ = try await client.reopenClosedSession() }
+        #expect(error?.status == 404)
+        #expect(error.map { "\($0.method) \($0.path)" } == "POST /api/sessions/reopen-closed")
+    }
 }
