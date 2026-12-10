@@ -133,6 +133,32 @@ import TerminalCore
         #expect(server.connectCount == 1)
     }
 
+    // add-automation-cli tasks 1.3（daemon-connection「Activate frame」Scenario: Older app / Malformed frame）:
+    // `activate` を知らないアプリでも、知るアプリでも、`activate`（形の合わないものを含む）で接続が切れず、後の `output` が届く。
+    @Test func activateFrameDoesNotDisconnectAndSubsequentFramesArrive() async throws {
+        let server = try MockWebSocketServer(onConnect: { server, connection in
+            server.send(json: Self.sessionsFrame, on: connection)
+            server.send(#"{"t":"activate","sid":"s1"}"#, on: connection)
+            server.send(#"{"t":"activate"}"#, on: connection)
+            server.send(#"{"t":"activate","sid":7}"#, on: connection)
+            server.send(json: ["t": "output", "sid": "s1", "data": Data("hi".utf8).base64EncodedString()], on: connection)
+        })
+        try await server.start()
+        defer { server.stop() }
+
+        let log = EventLog()
+        let connection = WSConnection(port: server.port, token: token)
+        await connection.start { log.append($0) }
+        defer { Task { await connection.stop() } }
+
+        let expectedOutput = ServerFrame.output(sid: "s1", data: Array("hi".utf8))
+        #expect(await waitUntil { log.frames.contains(expectedOutput) })
+        #expect(log.frames.last == expectedOutput)
+        try await Task.sleep(for: .milliseconds(100))
+        #expect(log.count(.disconnected) == 0)
+        #expect(server.connectCount == 1)
+    }
+
     // Scenario: Backoff growth
     @Test func backoffDelaysGrowAndCap() {
         let delays = (0..<8).map { WSConnection.backoffDelay(attempt: $0) }

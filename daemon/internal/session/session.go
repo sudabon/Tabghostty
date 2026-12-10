@@ -194,9 +194,9 @@ func (s *Session) SetMemo(memo string) error {
 func (s *Session) Patch(memo *string, notificationsMuted *bool) error {
 	var trimmed string
 	if memo != nil {
-		trimmed = strings.TrimSpace(*memo)
-		if utf8.RuneCountInString(trimmed) > MaxMemoRunes {
-			return fmt.Errorf("memo exceeds %d characters", MaxMemoRunes)
+		var err error
+		if trimmed, err = ValidateMemo(*memo); err != nil {
+			return err
 		}
 	}
 	s.mu.Lock()
@@ -208,6 +208,18 @@ func (s *Session) Patch(memo *string, notificationsMuted *bool) error {
 	}
 	s.mu.Unlock()
 	return nil
+}
+
+// ValidateMemo applies the memo rules of PATCH /api/sessions/{id} (the trimmed
+// memo is at most MaxMemoRunes code points) and returns the memo to store. It
+// lets a caller check a memo before it creates a session. Tabghostty:
+// add-automation-cli design D4 (split out of Patch).
+func ValidateMemo(memo string) (string, error) {
+	trimmed := strings.TrimSpace(memo)
+	if utf8.RuneCountInString(trimmed) > MaxMemoRunes {
+		return "", fmt.Errorf("memo exceeds %d characters", MaxMemoRunes)
+	}
+	return trimmed, nil
 }
 
 type CreateOpts struct {

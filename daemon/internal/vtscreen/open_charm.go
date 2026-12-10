@@ -17,6 +17,12 @@ func TerminalSnapshotSupported() bool {
 	return false
 }
 
+// CaptureSupported reports whether this build's screen model can write its rows out (Capturer).
+// The default build cannot. Tabghostty: add-automation-cli design D6.
+func CaptureSupported() bool {
+	return false
+}
+
 // Open constructs a screen with logging and geometry options.
 // The default (pure Go) build uses charmbracelet/x/vt; build with -tags ghostty for libghostty-vt.
 func Open(opts Options) (Screen, error) {

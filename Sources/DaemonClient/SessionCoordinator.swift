@@ -51,6 +51,8 @@ final class ControllerRegistry: Sendable {
 ///   `snapshot:<版>` があるときだけ Snapshot を求める（spec: daemon-connection「Binary output frames」、snapshot-attach design D4）。
 /// - デーモンの対応機能（`hello` の `caps`）は接続ごとに入れ直す。接続の始まりと終わりで空に戻し、
 ///   届いた `hello` を `SessionStore` に反映する（spec: daemon-connection「Capabilities handshake」）。
+/// - `activate` は `onActivateRequest` に渡す（add-automation-cli design D9）。予定のアクティブ化
+///   （`SessionStore.activate` の `pendingActivationID`）は使わないので、一覧に無いセッションが後で現れても選ばない。
 /// - `sessions` / `state` / `agent_state` / `notify` は `SessionStore` に反映する。`sessions` を受け取ったら、
 ///   一覧との差分でコントローラを作って attach し、一覧から消えたセッションのコントローラは手放す。
 /// - グリッドのサイズはウィンドウで 1 つ。変わったら全セッションに反映する（spec: terminal-session
@@ -105,6 +107,9 @@ public final class SessionCoordinator {
     public var onConnectionRejected: ((Int) -> Void)?
     /// 起動時に（セッションが 1 つも無いので）作ったセッションの作成に失敗した。失敗の文は `onTransientMessage` で知らせる。
     public var onStartupSessionFailure: (() -> Void)?
+    /// デーモンが `activate` フレームでセッションを選ぶよう求めた（spec: daemon-connection「Activate frame」）。
+    /// タブを選んだときと同じにするのは受け取る側（`TabShellController.select`）。一覧に無いセッションは無視する。
+    public var onActivateRequest: ((String) -> Void)?
 
     public init(
         connection: WSConnection,
@@ -202,6 +207,8 @@ public final class SessionCoordinator {
             if let activated = work.activated {
                 await activated.resendViewSize()
             }
+        case .activate(let sid):
+            await MainActor.run { self.onActivateRequest?(sid) }
         case .unknown:
             break
         }

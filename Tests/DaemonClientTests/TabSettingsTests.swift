@@ -228,3 +228,29 @@ import Testing
         #expect(String(decoding: empty, as: UTF8.self).contains(#""attention":"""#))
     }
 }
+
+/// `automation.enabled` の読み書き（add-automation-cli tasks 9.3、design D12）。キーが無ければ古いデーモンなので nil。
+@Suite struct AutomationSettingTests {
+    @Test func readTheValueOrNilWhenTheDaemonHasNoKey() {
+        #expect(ClientSettings(json: ["automation": ["enabled": false]]).general.automationEnabled == false)
+        #expect(ClientSettings(json: ["automation": ["enabled": true]]).general.automationEnabled == true)
+        #expect(ClientSettings(json: ["automation": [:] as [String: Any]]).general.automationEnabled == nil)
+        #expect(ClientSettings(json: [:]).general.automationEnabled == nil)
+        #expect(ClientSettings(json: ["automation": ["enabled": "x"]]).general.automationEnabled == nil)
+        #expect(GeneralSettings().automationEnabled == nil)
+    }
+
+    @Test func patchSendsOnlyAutomationEnabledAndApplies() throws {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys]
+        let patch = ConfigPatch(automation: .init(enabled: false))
+        #expect(String(decoding: try encoder.encode(patch), as: UTF8.self) == #"{"automation":{"enabled":false}}"#)
+        #expect(patch.keys == [.automationEnabled])
+
+        let before = ClientSettings(general: GeneralSettings(automationEnabled: true))
+        var settings = before
+        patch.apply(to: &settings)
+        #expect(settings.general.automationEnabled == false)
+        #expect(ConfigKey.changes(from: before, to: settings) == [.automationEnabled])
+    }
+}

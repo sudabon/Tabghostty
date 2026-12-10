@@ -21,15 +21,47 @@ func (s *Server) handleListSessions(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleCreateSession(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		Cwd string `json:"cwd"`
+		// Tabghostty: add-automation-cli design D4 (automation-cli「Session
+		// creation with a command」).
+		Command string  `json:"command"`
+		Memo    *string `json:"memo"`
+		Focus   bool    `json:"focus"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&body); err != nil && !errors.Is(err, io.EOF) {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
-	sess, err := s.hub.manager.Create(body.Cwd)
+	// Tabghostty: add-automation-cli. Everything is checked before the
+	// session exists, so a refused request creates nothing.
+	if body.Command != "" || body.Focus {
+		if !s.automationAllowed(w) {
+			return
+		}
+	}
+	if err := validateSessionCommand(body.Command); err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	memo := ""
+	if body.Memo != nil {
+		var err error
+		if memo, err = session.ValidateMemo(*body.Memo); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+	}
+	sess, err := s.hub.manager.CreateWithMemo(body.Cwd, memo)
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
+	}
+	if body.Command != "" {
+		// Enter, as a key press; it is typed after the first prompt.
+		s.hub.manager.SendWhenReady(sess, body.Command+"\r")
+	}
+	if body.Focus {
+		// Create has already sent the sessions frame that lists the session.
+		s.hub.activate(sess.ID)
 	}
 	writeJSON(w, http.StatusCreated, s.hub.manager.SessionInfo(sess))
 }
@@ -114,6 +146,7 @@ func (s *Server) handlePatchConfig(w http.ResponseWriter, r *http.Request) {
 	if s.hub != nil {
 		capsBefore = s.hub.capabilities()
 	}
+	automationBefore := s.automationEnabled() // Tabghostty: add-automation-cli
 	cfg, err := s.cfg.Patch(patch)
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusBadRequest)
@@ -127,6 +160,11 @@ func (s *Server) handlePatchConfig(w http.ResponseWriter, r *http.Request) {
 	if s.hub != nil {
 		if capsAfter := s.hub.capabilities(); !slices.Equal(capsBefore, capsAfter) {
 			s.hub.broadcastHello(capsAfter)
+		}
+		// Tabghostty: add-automation-cli design D10. Turning automation off
+		// ends every event stream.
+		if automationBefore && !cfg.Automation.Enabled {
+			s.hub.events.closeAll(eventEndDisabled)
 		}
 	}
 	writeJSON(w, http.StatusOK, cfg)

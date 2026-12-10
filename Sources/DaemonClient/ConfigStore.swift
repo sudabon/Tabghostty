@@ -30,6 +30,8 @@ public enum ConfigKey: String, CaseIterable, Sendable {
     case restoreEnabled
     /// `restore.shell_tabs`（restore-all-tabs）。
     case restoreShellTabs
+    /// `automation.enabled`（add-automation-cli）。
+    case automationEnabled
 
     /// 2 つの設定で、このキーの値が同じか。
     public func isEqual(_ a: ClientSettings, _ b: ClientSettings) -> Bool {
@@ -83,6 +85,7 @@ public enum ConfigKey: String, CaseIterable, Sendable {
         case .shell: Accessor(\.general.shell)
         case .restoreEnabled: Accessor(\.general.restoreEnabled)
         case .restoreShellTabs: Accessor(\.general.restoreShellTabs)
+        case .automationEnabled: Accessor(\.general.automationEnabled)
         }
     }
 }

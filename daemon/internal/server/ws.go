@@ -53,6 +53,11 @@ type Hub struct {
 	mu        sync.Mutex
 	clients   map[*wsClient]struct{}
 	lastAgent map[string]agentdetect.State
+
+	// events numbers each broadcast state, agent_state, notify, and list
+	// change for GET /api/events (events.go); nil publishes nothing.
+	// Tabghostty: add-automation-cli design D7.
+	events *eventBus
 }
 
 type wsClient struct {
@@ -78,6 +83,9 @@ func NewHub(manager *session.Manager, cfg *config.Store, logger *log.Logger) *Hu
 		arbiter:   notifyarbiter.New(nil),
 		clients:   make(map[*wsClient]struct{}),
 		lastAgent: map[string]agentdetect.State{},
+		// Tabghostty: add-automation-cli. Sessions that exist now (restored
+		// ones) are not announced as created.
+		events: newEventBus(manager.List()),
 	}
 	manager.SetHooks(
 		h.broadcastSessions,
@@ -339,6 +347,7 @@ func (h *Hub) broadcastNotify(s *session.Session, ev osc.Event) {
 	for _, c := range h.clientSnapshot() {
 		h.send(c, payload)
 	}
+	h.events.publish(payload) // Tabghostty: add-automation-cli (events.go)
 }
 
 // notifyFromHook broadcasts a turn-completion report from a coding agent's stop
@@ -365,6 +374,7 @@ func (h *Hub) notifyFromHook(sessionID, title, body, kind string) {
 	for _, c := range h.clientSnapshot() {
 		h.send(c, payload)
 	}
+	h.events.publish(payload) // Tabghostty: add-automation-cli (events.go)
 }
 
 func (h *Hub) allowAttention(sessionID string) bool {
@@ -426,6 +436,7 @@ func (h *Hub) onAgentSnapshot(snap agentdetect.Snapshot) {
 	for _, c := range h.clientSnapshot() {
 		h.send(c, payload)
 	}
+	h.events.publish(payload) // Tabghostty: add-automation-cli (events.go)
 }
 
 // attentionEvent classifies an agent state transition as an attention event.
@@ -478,6 +489,7 @@ func (h *Hub) broadcastAgentState(snap agentdetect.Snapshot) {
 	for _, c := range h.clientSnapshot() {
 		h.send(c, payload)
 	}
+	h.events.publish(payload) // Tabghostty: add-automation-cli (events.go)
 }
 
 func (h *Hub) broadcastStateFromExit(s *session.Session) {
@@ -490,6 +502,7 @@ func (h *Hub) broadcastState(info session.Info) {
 	for _, c := range h.clientSnapshot() {
 		h.send(c, payload)
 	}
+	h.events.publish(payload) // Tabghostty: add-automation-cli (events.go)
 }
 
 func (h *Hub) broadcastSessions() {
@@ -497,6 +510,9 @@ func (h *Hub) broadcastSessions() {
 	for _, c := range h.clientSnapshot() {
 		h.send(c, payload)
 	}
+	// Tabghostty: add-automation-cli. The event stream gets the list's
+	// differences (session_created, session_closed), not the list.
+	h.events.publishSessions(h.manager.List)
 }
 
 func (h *Hub) clientSnapshot() []*wsClient {

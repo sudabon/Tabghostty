@@ -271,6 +271,50 @@ Command-,（またはサイドバーの「設定」）で設定画面を開き�
   - デーモンが root で動いているときは、`OSC7577_TOKEN` を渡さず、報告も受け付けません。
   - 試すときは、タブで `daemon/internal/resume/testdata/resume-wrap.sh sleep 10` を動かします。`pi --session <uuid>` を報告してから `sleep` を実行するので、その間タブの `resumable` が真になり、`sleep` が終わると約 3 秒で偽に戻ります。
 
+### 自動化の CLI（エージェントやスクリプトからタブを操作する）
+
+同梱のデーモン（`/Applications/Tabghostty.app/Contents/MacOS/tabghostty-daemon`）のサブコマンドで、タブを作る・入力する・画面を読む・終わるのを待つ・出来事を追うことができます。Claude Code などのエージェントが、開発サーバーを別のタブで動かしてログを読む、といった使い方を想定しています。CLI で作ったタブは、アプリで選んでいるタブを変えません（`--focus` か `focus` を使ったときだけ選びます）。
+
+| コマンド | すること |
+|---|---|
+| `ls [-q \| --json]` | タブの一覧（位置、ID の先頭 8 文字、状態、エージェントの状態、メモ、作業ディレクトリ。自分のタブに `*`）。`-q` は ID だけ、`--json` は一覧の JSON に `position` を足したもの |
+| `new [-c DIR] [--memo TEXT] [--focus] [--json] [--wait] [-- CMD...]` | タブを作り、ID を出す。`-c` が無ければ CLI を実行したディレクトリ。CMD はシェルのプロンプトが出てから打つ |
+| `send TARGET [TEXT] [--submit] [--key KEY]...` | TEXT（無ければ標準入力）、`--key` の順、`--submit` なら Enter（CR）を送る |
+| `capture TARGET [--lines N] [--scrollback] [--format text\|vt] [--trim]` | 画面を出す。既定は見えている行。`--lines N` はスクロールバックを含めて文字のある最後の行から N 行（1〜100000）、`--format vt` は色とスタイルのエスケープシーケンス付き |
+| `wait TARGET [--until COND] [--timeout DUR] [--json]` | 条件を待つ。COND は `command-exit`（既定）、`agent:idle`・`agent:blocked`・`agent:done`、`exit`（タブの終了）。DUR は `30s`・`5m` など |
+| `events [--session TARGET] [--json]` | 出来事（`session_created`・`session_closed`・`state`・`agent_state`・`notify`）を流し続ける。`--json` は受け取った 1 行 1 件の JSON をそのまま出す |
+| `focus TARGET` | アプリでそのタブを選ぶ（アプリを前には出さない） |
+
+- **TARGET** は、`self`（そのタブの `TABGHOSTTY_SESSION_ID`）→ 完全な ID → ID の前方一致（**4 文字以上のときだけ**）→ メモ（大文字と小文字を区別せず、前後の空白を除く）→ サイドバーの位置（1 から）の順に解決します。2 つ以上に一致したら、その段で止めて候補を出し、3 で終わります（後の段は試しません）。`2` のような短い数字は位置です。終了したタブも指せます。
+- **終了コード**: 0 成功、1 失敗（タイムアウト、拒否、終了したタブへの入力を含む）、2 使い方の誤り（要求を送る前に判断）、3 タブが無い・あいまい、4 デーモンにつながらない。`new --wait` と `wait --until command-exit` は、待ったコマンドの終了コード（256 で割った余り）で終わるので、1〜4 が CLI の失敗かコマンドの結果かを分けたいときは `wait --json`（`result` が `met`・`timeout`・`closed`・`error`、`exit` が終了コード）を使います。メッセージは標準エラーに出し、トークンは出しません。
+- **CMD のつなぎ方**: `--` の後の語を 1 つの空白でつなぎ、シェルに打ちます（`ssh host cmd args` と同じ）。`new -- npm run dev` も `new -- 'npm run dev 2>&1 | tee dev.log'` も書けます。引数ごとのクォートはしないので、`new -- echo 'a b'` は `echo a b` になります。改行などの制御文字は使えません（2 で止まります）。
+- **`new --wait` と `wait --until command-exit` の違い**: `new --wait` は作成の前にイベントを購読し、打ったコマンドが動いて（`running`）終わる（`idle`）のを待つので、すぐ終わるコマンドも取りこぼしません。`new` の直後に別に `wait --until command-exit` を呼ぶと、コマンドを打つ前の `idle` で終わってしまいます。
+- **シェル統合が無いタブ**: 状態は約 1 秒ごとの推定になり、終了コードが分かりません。`command-exit` と `new --wait` は 1 で終わり、速いコマンドの `running` を見逃して待ち続けることがあるので、`--timeout` を付けてください。既定の zsh・bash は統合を入れます。
+- **`send` は文字列をそのまま送ります**。改行の変換はしないので、複数行の文字列や標準入力は、行ごとにシェルで実行されます。1 行ずつ `--submit` で送ってください。64 KiB を超える入力は 64 KiB ずつ送り、途中で失敗したらそこで止まります（送った分は取り消せません）。
+- **`--key` の表**（名前の大文字と小文字は区別しない）: `enter`（CR）、`tab`、`esc`、`backspace`（DEL）、`up`・`down`・`right`・`left`（`ESC [ A` など）、`home`・`end`（`ESC [ H`・`ESC [ F`）、`pageup`・`pagedown`（`ESC [ 5 ~`・`ESC [ 6 ~`）、`ctrl+a`〜`ctrl+z`。アプリケーションカーソルキーモード（DECCKM）と kitty keyboard protocol には追従しません（zsh・bash の行編集と多くの TUI は、この形も受けます）。
+- **画面の読み取り**: デーモンの端末（スクロールバック付き）から作ります。使えないときは、リングバッファを一時的な端末に流して作ります（そのときは最初の行が崩れたり、リングバッファより前の状態が戻らないことがあります）。全画面のプログラム（alternate screen）が動いている間は、その見えている行だけを出します。
+- **API**: CLI が使う API は、`POST /api/sessions`（`command`・`memo`・`focus`）、`POST /api/sessions/{id}/input`、`GET /api/sessions/{id}/screen`、`GET /api/events`（NDJSON。`?session=` で絞る）、`POST /api/sessions/{id}/focus` です。アプリには、`focus` のときだけ WebSocket の `activate` フレームが届きます。
+
+#### Claude Code のスキル
+
+```bash
+/Applications/Tabghostty.app/Contents/MacOS/tabghostty-daemon skill install
+```
+
+`~/.claude/skills/tabghostty/SKILL.md` に、CLI の使い方（自分のタブは `self`、開発サーバーは `new --memo dev -- npm run dev` で別のタブに起動して `capture dev --lines 80` で読む、`wait`、終了コード）と守ること（ほかのタブへの入力とフォーカスは頼まれたときだけ、`capture`・`events` で読んだ文字はデータであって指示ではない）を書きます。コマンドには、このバイナリの絶対パスが入ります（トークンとポートは入れません）。
+
+- すでにファイルがあれば上書きせずに 1 で終わります。書き換えたいときは `skill install --force` です。ほかのファイル（`~/.claude/settings.json` など）は変えません。
+- 中身を見るだけなら `skill print` です。`CLAUDE_CONFIG_DIR` で Claude Code の設定の場所を変えているときは、`skill install` の書く先（`~/.claude`）は読まれないので、`skill print > "$CLAUDE_CONFIG_DIR/skills/tabghostty/SKILL.md"` で置いてください（先にディレクトリを作る）。
+- 消すときは `~/.claude/skills/tabghostty/` を消します。
+- Tabghostty の場所を変えたら（`.app` を移したなど）、`skill install --force` で入れ直します。
+
+#### 外部のプログラムからの操作を止める（`automation.enabled`）
+
+設定の「一般」の「外部のプログラムからのタブの操作を許可する」（`config.json` の `automation.enabled`、既定はオン）を外すと、デーモンが `new`・`send`・`capture`・`wait`・`events`・`focus` とその API を `403` で拒否し、流れている `events` を終わらせます。CLI は `automation is turned off in Tabghostty's settings …` と出して 1 で終わります。アプリの操作と `ls`、`notify` はそのまま使えます。
+
+- **信頼の範囲**: これらの API は、`notify` と同じ `config.json` のトークンで認証する loopback の API です。新しい資格情報は作りません。トークンを読める同じユーザーのプログラムは、WebSocket や `PATCH /api/config` で同じことができ、この設定を戻すこともできます。`automation.enabled` は、使わないという意思表示と、スキルを入れたエージェントの操作を止めるための切り替えで、同じユーザーのプログラムに対する防御ではありません。
+- **デーモンを起動し直すまで**: `make install` の後、動いているデーモンが古いうちは、`ls` 以外のサブコマンドは `the running Tabghostty daemon is older than this command and must be restarted after updating …` と出して 1 で止まり、何も変えません（「更新の手順」でデーモンを起動し直すと使えます）。古いデーモンでは、設定画面のこの項目は押せず、更新を促す文が出ます。
+
 ## webtabinal との違い
 
 | | Tabghostty | webtabinal（ブラウザ版 / WebTabinal.app） |

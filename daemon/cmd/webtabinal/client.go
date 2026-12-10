@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -37,6 +38,20 @@ func daemonClientFromConfig(cfg *config.Store, client *http.Client, timeout time
 		token:   token,
 		client:  client,
 	}
+}
+
+// daemonStreamClientFromConfig is a daemonClient for event streams, which stay
+// open as long as they are read: it has no overall timeout and is stopped
+// through the request's context, and only connecting is bounded.
+// Tabghostty: add-automation-cli design D1.
+func daemonStreamClientFromConfig(cfg *config.Store) daemonClient {
+	dialer := &net.Dialer{Timeout: daemonHTTPTimeout}
+	transport := &http.Transport{
+		DialContext:           dialer.DialContext,
+		ResponseHeaderTimeout: daemonHTTPTimeout,
+		DisableCompression:    true,
+	}
+	return daemonClientFromConfig(cfg, &http.Client{Transport: transport}, 0)
 }
 
 // do issues an authenticated request. The Host header comes from baseURL

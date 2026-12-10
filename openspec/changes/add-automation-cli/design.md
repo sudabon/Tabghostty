@@ -71,7 +71,7 @@
 - **CMD の組み立て**: `--` の後の語を 1 つの空白でつなぎ、そのままシェルに打つ（**前提**。`ssh host cmd args` と同じ規則）。`new -- npm run dev` も、`new -- 'npm run dev 2>&1 | tee dev.log'` も書ける。引数ごとのクォートはしない（`new -- echo 'a b'` は `echo a b` になる。README に書く）。
 - **作成の API**（spec「Session creation with a command」）: `handleCreateSession` の本文に `command`・`memo`・`focus` を足す。
   - 検証を先に済ませ、失敗なら作らない: `command` は 4096 バイト以下で制御文字（U+0000〜U+001F、U+007F）を含まない（改行で 2 つ目のコマンドが走ることを防ぐ）。`memo` は `SetMemo` と同じ規則（前後の空白を除いて 30 文字以下）を、作る前に確かめる関数に切り出す。
-  - 作成は `Manager.CreateRestored(cwd, memo)` を使う（restore と同じ。メモ付きで作る）。`command` は `Manager.SendWhenReady(s, command+"\r")` で打つ。restore は LF を送るが、ここでは Enter キーと同じ CR にする（シェルの行編集はどちらでも受け、CR は TUI でも Enter になる）。
+  - 作成は `Manager.CreateRestored(cwd, memo)` を使う（restore と同じ。メモ付きで作る）。→ **実装の結果**: `CreateRestored` は一覧を知らせた後にメモを付け、知らせ直さない（restore はクライアントがつながる前に動くため）。API で作るとアプリと `session_created` にメモが届かないので、作成の中で一覧に載せる前にメモを付ける `Manager.CreateWithMemo(cwd, memo)` を足して使う（`Create` と同じ処理で、メモを付ける 1 歩だけが違う）。`command` は `Manager.SendWhenReady(s, command+"\r")` で打つ。restore は LF を送るが、ここでは Enter キーと同じ CR にする（シェルの行編集はどちらでも受け、CR は TUI でも Enter になる）。
   - `focus` は、`Create` の中の `onChange`（`sessions` の放送）が終わった後に、D9 の `Hub.activate` を呼ぶ。同じ送信キューに積むので、どの接続でも `sessions` の後に届く。
   - 自動化が無効のとき（D10）、`command` が空でないか `focus` が `true` なら、作る前に `403` を返す。
 - **`--wait`**: D8 を参照。作成の応答を待つ前にイベントを購読しておく。ID は待つ前に標準出力に出す（呼び手が続けて `capture` できるように）。
@@ -89,6 +89,10 @@
 - **出す範囲**（spec「Capture a tab's screen」）: 既定は今の画面（alternate screen が有効ならそちら）の見えている行。`--scrollback` は primary のスクロールバックの上に足す。`--lines N` は、スクロールバックと見えている行を合わせた中で、文字のある最後の行から数えて N 行（見えている行の下の空行を数えないので、`--lines 80` で 80 行のログが返る）。alternate screen が有効なときはスクロールバックが無いので、どの指定でも alternate screen の見えている行の中から返す（**前提**）。
 - **行の単位**: 画面の行（折り返しを戻さない）。`--lines` の数えと一致させ、端末の見た目と同じにするため（**前提**）。
 - **書き出し**: `vtscreen` に、任意の口（インターフェース）`Capturer` を足す。`ghostty` タグのビルドで、libghostty の `Formatter`（`text` は plain、`vt` は VT。`trim` は Formatter の trim と、末尾の空行の除去）で書き出す。範囲は Formatter の selection で指定する（範囲の指定のしかたは tasks 1 で確かめる）。`Screen` インターフェースには足さない（純 Go 版とテストの fake に空の実装が要るため。`snapshot-attach` design と同じ判断）。
+- **tasks 1.2 の結果**（使い捨てのテストで確かめた）: selection の始点と終点を `PointTagScreen`（スクロールバックを含む画面全体の座標）の `GridRef` で作れば、スクロールバックを含む任意の行の範囲を plain でも VT でも書き出せる。圧縮した後のスクロールバックもそのまま読める。selection を付けないと、スクロールバックを含む全体が出る。出力は画面の 1 行が 1 行（plain は LF、VT は CRLF でつなぐ。`unwrap` は既定の `false`）で、先頭と途中の空行は空の行として残り、末尾の空行は消える（スタイルの付いた空白だけの行は残る。VT で trim が `false` のときは消えない）。plain の trim は行末の空白を消すが、VT は trim でも行末の空白が残る。これに合わせて、次のように作る（全体を書き出して行で切る案は採らない。途中から切ると、前の行から続くスタイルが落ちるため）:
+  - 範囲は、primary ならスクロールバックの先頭（`--scrollback`・`--lines`）か見えている行の先頭から、画面の最後の行まで。alternate なら見えている行だけ。
+  - `--lines N` は、まずその範囲を plain・trim で書き出し、末尾の空の行を除いた行数から「文字のある最後の行」を求め、そこから上に N 行を範囲にする。
+  - 求めた範囲を、指定の形式で trim を切って書き出し、行に分ける。範囲の行数より少なければ（末尾の空行が消えたぶん）空の行を足す。`--trim` なら各行の行末の空白と末尾の空の行（VT は SGR だけの行も）を自分で除く。
 - **どの端末から作るか**:
   1. セッションの端末が `Capturer` で、スクロールバックを持つ（`snapshot-attach` が入った後）なら、そこから作る（`source: "terminal"`）。出力を端末に入れる処理と競合しないよう、`snapshot-attach` の `feedMu` の中で書き出す。
   2. それ以外は、`vtscreen.Open(Options{Cols, Rows, ScrollbackLines: cfg.ScrollbackLines})` で一時的な端末を作り、`Ring.Bytes()` を流して書き出し、閉じる（`source: "ring"`）。セッションの端末には触れないので、状態検出に影響しない。
@@ -215,5 +219,5 @@
 
 ## Open Questions
 
-- libghostty の `Formatter` で、スクロールバックを含む範囲を selection で指定できるか、指定できなければ全体を書き出して行で切るか（tasks 1 で確かめる。spec と API は変わらない）。
+- ~~libghostty の `Formatter` で、スクロールバックを含む範囲を selection で指定できるか、指定できなければ全体を書き出して行で切るか（tasks 1 で確かめる。spec と API は変わらない）。~~ → 指定できる（D6「tasks 1.2 の結果」）。
 - `new --wait` に `--timeout` を足すか（足しても既存の動きは変わらない。使い方を見てから決める）。

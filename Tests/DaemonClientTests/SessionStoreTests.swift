@@ -114,6 +114,48 @@ import Testing
         #expect(store.activeSessionID == "a")
     }
 
+    // add-automation-cli tasks 1.4（tab-operations「Selection when other programs create tabs」、design D9）:
+    // ほかのプログラム（`tabghostty-daemon new` など）が作ったタブが一覧に入っても、アクティブなタブは変わらない。
+    @Test func aTabCreatedByAnotherProgramDoesNotTakeTheSelection() {
+        let store = SessionStore()
+        store.apply(sessions(["a", "b"]))
+        store.activate("a")
+
+        store.apply(sessions(["a", "b", "cli"]))
+        #expect(store.activeSessionID == "a")
+        // 並べ替えられても変わらない。
+        store.apply(sessions(["cli", "b", "a"]))
+        #expect(store.activeSessionID == "a")
+    }
+
+    // Scenario: User and command line create tabs at the same time
+    // 自分で作ったタブ（activate で予定したもの）と、ほかのプログラムが作ったタブが同じ一覧で入っても、予定のタブが選ばれる。
+    @Test func aPendingTabWinsOverATabCreatedByAnotherProgramInTheSameList() {
+        let store = SessionStore()
+        store.apply(sessions(["a"]))
+        store.activate("a")
+
+        store.activate("mine")
+        store.apply(sessions(["a", "cli", "mine"]))
+        #expect(store.activeSessionID == "mine")
+
+        // ほかのプログラムのタブが先に入り、予定のタブが後から入っても同じ。
+        store.activate("mine2")
+        store.apply(sessions(["a", "cli", "mine", "cli2"]))
+        #expect(store.activeSessionID == "mine")
+        store.apply(sessions(["a", "cli", "mine", "cli2", "mine2"]))
+        #expect(store.activeSessionID == "mine2")
+    }
+
+    // Scenario: No tab to keep
+    @Test func aTabCreatedByAnotherProgramBecomesActiveWhenThereIsNoTabToKeep() {
+        let store = SessionStore()
+        store.apply(sessions([]))
+        #expect(store.activeSessionID == nil)
+        store.apply(sessions(["cli"]))
+        #expect(store.activeSessionID == "cli")
+    }
+
     @Test func bootstrapActions() {
         let store = SessionStore()
         #expect(store.bootstrapAction() == nil)

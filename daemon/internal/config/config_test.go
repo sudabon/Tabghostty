@@ -1,6 +1,7 @@
 package config
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -1305,5 +1306,90 @@ func TestPatchAttentionKey(t *testing.T) {
 				t.Fatalf("stored key_bindings changed after rejection: %+v", got)
 			}
 		})
+	}
+}
+
+// Tabghostty: add-automation-cli — automation-cli「Automation setting」(design D10).
+
+func TestAutomationEnabledDefaultsToTrue(t *testing.T) {
+	if !Defaults().Automation.Enabled {
+		t.Fatal("Defaults().Automation.Enabled = false, want true")
+	}
+	if !newTestStore(t).Public().Automation.Enabled {
+		t.Fatal("new config has automation.enabled = false, want true")
+	}
+}
+
+func TestConfigWithoutAutomationKeyGetsTrue(t *testing.T) {
+	store := storeWithConfig(t, `{"restore":{"enabled":false}}`)
+	if !store.Public().Automation.Enabled {
+		t.Fatal("automation.enabled = false for a config file without the key, want true")
+	}
+}
+
+func TestExplicitAutomationFalseSurvivesLoadAndPatch(t *testing.T) {
+	store := storeWithConfig(t, `{"automation":{"enabled":false}}`)
+	if store.Public().Automation.Enabled {
+		t.Fatal("explicit automation.enabled=false was not preserved on load")
+	}
+	got, err := store.Patch(map[string]any{"font_size": 15})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Automation.Enabled {
+		t.Fatal("automation.enabled = true after patching another key")
+	}
+	reloaded, err := LoadOrCreate()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := reloaded.Public(); got.Automation.Enabled || got.FontSize != 15 {
+		t.Fatalf("reloaded config = automation %+v font_size %d, want false kept after saving", got.Automation, got.FontSize)
+	}
+}
+
+func TestPatchAutomationEnabled(t *testing.T) {
+	store := newTestStore(t)
+	got, err := store.Patch(map[string]any{"automation": map[string]any{"enabled": false}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Automation.Enabled || store.Get().Automation.Enabled {
+		t.Fatal("automation.enabled = true after patching it off")
+	}
+	got, err = store.Patch(map[string]any{"automation": map[string]any{"enabled": true}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !got.Automation.Enabled {
+		t.Fatal("automation.enabled = false after patching it back on")
+	}
+}
+
+func TestPatchRejectsNonBooleanAutomationEnabled(t *testing.T) {
+	store := storeWithConfig(t, `{"automation":{"enabled":false}}`)
+	for _, value := range []any{"x", 1, map[string]any{}} {
+		if _, err := store.Patch(map[string]any{"automation": map[string]any{"enabled": value}}); err == nil {
+			t.Fatalf("Patch(automation.enabled=%#v) succeeded, want an error", value)
+		}
+	}
+	if store.Get().Automation.Enabled {
+		t.Fatal("a rejected patch changed automation.enabled")
+	}
+}
+
+func TestPublicConfigCarriesAutomationEnabled(t *testing.T) {
+	store := newTestStore(t)
+	raw, err := json.Marshal(store.Public())
+	if err != nil {
+		t.Fatal(err)
+	}
+	var decoded map[string]any
+	if err := json.Unmarshal(raw, &decoded); err != nil {
+		t.Fatal(err)
+	}
+	automation, ok := decoded["automation"].(map[string]any)
+	if !ok || automation["enabled"] != true {
+		t.Fatalf("public config automation = %#v, want {\"enabled\": true}", decoded["automation"])
 	}
 }

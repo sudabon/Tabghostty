@@ -149,7 +149,7 @@ public struct StateSettings: Equatable, Sendable {
     }
 }
 
-/// 設定画面の「一般」カテゴリの設定（`shell`、`restore.enabled`、`restore.shell_tabs`）。
+/// 設定画面の「一般」カテゴリの設定（`shell`、`restore.enabled`、`restore.shell_tabs`、`automation.enabled`）。
 public struct GeneralSettings: Equatable, Sendable {
     public static let defaultShell = "/bin/zsh"
 
@@ -161,11 +161,21 @@ public struct GeneralSettings: Equatable, Sendable {
     /// デーモンがキーを返さなければ nil（シェルのタブを復元できない古いデーモン）。
     /// 既定値を入れないのは、古いデーモンが知らないキーを保存せず、送っても値が戻ってしまうため。
     public var restoreShellTabs: Bool?
+    /// `automation.enabled`（外部のプログラムからのタブの操作を許可する。デーモンの既定は true。add-automation-cli design D12）。
+    /// デーモンがキーを返さなければ nil（自動化の API を持たない古いデーモン）。`restoreShellTabs` と同じく既定値を入れない。
+    /// 接続の `caps` の `automation` では決めない（無効にすると `caps` から消え、有効に戻せなくなるため）。
+    public var automationEnabled: Bool?
 
-    public init(shell: String = GeneralSettings.defaultShell, restoreEnabled: Bool = true, restoreShellTabs: Bool? = nil) {
+    public init(
+        shell: String = GeneralSettings.defaultShell,
+        restoreEnabled: Bool = true,
+        restoreShellTabs: Bool? = nil,
+        automationEnabled: Bool? = nil
+    ) {
         self.shell = shell
         self.restoreEnabled = restoreEnabled
         self.restoreShellTabs = restoreShellTabs
+        self.automationEnabled = automationEnabled
     }
 
     init(json: [String: Any]) {
@@ -173,6 +183,9 @@ public struct GeneralSettings: Equatable, Sendable {
         if let restore = json["restore"] as? [String: Any] {
             if let value = DisplaySettings.bool(restore["enabled"]) { restoreEnabled = value }
             restoreShellTabs = DisplaySettings.bool(restore["shell_tabs"])
+        }
+        if let automation = json["automation"] as? [String: Any] {
+            automationEnabled = DisplaySettings.bool(automation["enabled"])
         }
     }
 }
@@ -322,6 +335,15 @@ public struct ConfigPatch: Equatable, Sendable, Encodable {
         }
     }
 
+    /// `automation`（add-automation-cli）。
+    public struct Automation: Equatable, Sendable, Encodable {
+        public var enabled: Bool?
+
+        public init(enabled: Bool? = nil) {
+            self.enabled = enabled
+        }
+    }
+
     /// `color_scheme`。
     public var colorScheme: ColorSchemeSetting?
     /// `shell`。
@@ -335,6 +357,7 @@ public struct ConfigPatch: Equatable, Sendable, Encodable {
     public var notification: Notification?
     public var state: State?
     public var restore: Restore?
+    public var automation: Automation?
 
     /// 手元の値から作ったオブジェクト・配列の全体で置き換える項目（`key_bindings`、`notification.commands`）を含むか。
     /// 手元の値が古いと、ほかのクライアント（ブラウザ版）での変更を上書きしてしまう。
@@ -350,7 +373,8 @@ public struct ConfigPatch: Equatable, Sendable, Encodable {
         keyBindings: KeyBindings? = nil,
         notification: Notification? = nil,
         state: State? = nil,
-        restore: Restore? = nil
+        restore: Restore? = nil,
+        automation: Automation? = nil
     ) {
         self.colorScheme = colorScheme
         self.shell = shell
@@ -360,6 +384,7 @@ public struct ConfigPatch: Equatable, Sendable, Encodable {
         self.notification = notification
         self.state = state
         self.restore = restore
+        self.automation = automation
     }
 
     enum CodingKeys: String, CodingKey {
@@ -368,7 +393,7 @@ public struct ConfigPatch: Equatable, Sendable, Encodable {
         case sidebarWidth = "sidebar_width"
         case shiftEnterNewline = "shift_enter_newline"
         case keyBindings = "key_bindings"
-        case notification, state, restore
+        case notification, state, restore, automation
     }
 
     /// この変更が触るキー（楽観的な更新と巻き戻しの単位）。
@@ -396,6 +421,7 @@ public struct ConfigPatch: Equatable, Sendable, Encodable {
         }
         if restore?.enabled != nil { keys.insert(.restoreEnabled) }
         if restore?.shellTabs != nil { keys.insert(.restoreShellTabs) }
+        if automation?.enabled != nil { keys.insert(.automationEnabled) }
         return keys
     }
 
@@ -423,5 +449,6 @@ public struct ConfigPatch: Equatable, Sendable, Encodable {
         }
         if let value = restore?.enabled { settings.general.restoreEnabled = value }
         if let value = restore?.shellTabs { settings.general.restoreShellTabs = value }
+        if let value = automation?.enabled { settings.general.automationEnabled = value }
     }
 }

@@ -59,8 +59,8 @@ final class AppearancePaneController: SettingsPaneController {
     }
 }
 
-/// 「一般」（spec: settings-window「General category」「Shell tab restore option in the General category」）。
-/// 起動シェルとセッションの復元。
+/// 「一般」（spec: settings-window「General category」「Shell tab restore option in the General category」
+/// 「Automation permission in the General category」）。起動シェル、セッションの復元、外部のプログラムからの操作。
 @MainActor
 final class GeneralPaneController: SettingsPaneController, NSTextFieldDelegate {
     let shellField = NSTextField()
@@ -69,17 +69,24 @@ final class GeneralPaneController: SettingsPaneController, NSTextFieldDelegate {
     private(set) var restoreShellTabsCheckbox: NSButton!
     /// 古いデーモンにつないでいる間だけ出すヒント。
     private(set) var restoreShellTabsHint: NSTextField!
+    /// 「外部のプログラムからのタブの操作を許可する」（`automation.enabled`。add-automation-cli design D12）。
+    private(set) var automationCheckbox: NSButton!
+    /// 古いデーモンにつないでいる間だけ出すヒント。
+    private(set) var automationHint: NSTextField!
     let shellError: NSTextField
     let restoreError: NSTextField
+    let automationError: NSTextField
     private var shellInFlight = false
     /// 保存している間に確定した起動シェル（保存が終わってから保存する）。
     private var pendingShellText: String?
     private var restoreInFlight = false
     private var restoreShellTabsInFlight = false
+    private var automationInFlight = false
 
     init(config: ConfigStore, editor: ConfigEditor) {
         shellError = NSTextField(wrappingLabelWithString: "")
         restoreError = NSTextField(wrappingLabelWithString: "")
+        automationError = NSTextField(wrappingLabelWithString: "")
         super.init(config: config, editor: editor, title: "一般")
     }
 
@@ -91,7 +98,7 @@ final class GeneralPaneController: SettingsPaneController, NSTextFieldDelegate {
         shellField.isAutomaticTextCompletionEnabled = false
         addFullWidth(shellField)
         addFullWidth(makeHint("zsh / bash ではサイドバーのカレントディレクトリとコマンドがライブ更新されます。新しいタブから適用されます"))
-        for label in [shellError, restoreError] {
+        for label in [shellError, restoreError, automationError] {
             label.textColor = .systemRed
             label.isHidden = true
         }
@@ -119,7 +126,20 @@ final class GeneralPaneController: SettingsPaneController, NSTextFieldDelegate {
                 + "エージェントのタブでは resume コマンドを実行し、ほかのタブはコマンドを実行せずにシェルだけを開きます。"
                 + "エージェントごとの resume コマンドの変更は config.json の restore.commands で行います"
         ))
-        observe([.shell, .restoreEnabled, .restoreShellTabs])
+
+        addHeading("外部のプログラム")
+        let (automation, automationRow) = makeCheckbox(
+            "外部のプログラムからのタブの操作を許可する",
+            hint: "オフにすると、tabghostty-daemon の new・send・capture・wait・events・focus を拒否します。"
+                + "アプリと ls はそのまま使えます。設定ファイルを読めるプログラムは、この設定を戻せます",
+            action: #selector(toggleAutomation(_:))
+        )
+        automationCheckbox = automation
+        addFullWidth(automationRow)
+        automationHint = makeHint("この機能を使うにはデーモンを更新してください")
+        addFullWidth(automationHint)
+        addFullWidth(automationError)
+        observe([.shell, .restoreEnabled, .restoreShellTabs, .automationEnabled])
     }
 
     override func refresh(from settings: ClientSettings) {
@@ -131,6 +151,11 @@ final class GeneralPaneController: SettingsPaneController, NSTextFieldDelegate {
         restoreShellTabsCheckbox.state = shellTabs == true ? .on : .off
         restoreShellTabsCheckbox.isEnabled = settings.general.restoreEnabled && shellTabs != nil
         restoreShellTabsHint.isHidden = shellTabs != nil
+        // nil は automation.enabled を知らない古いデーモン（caps の automation では決めない。無効の間は caps に無いため）。
+        let automation = settings.general.automationEnabled
+        automationCheckbox.state = automation == true ? .on : .off
+        automationCheckbox.isEnabled = automation != nil
+        automationHint.isHidden = automation != nil
     }
 
     // MARK: - 起動シェル（フォーカスを失ったときか Enter で確定する。変換中の Enter は確定しない）
@@ -214,6 +239,30 @@ final class GeneralPaneController: SettingsPaneController, NSTextFieldDelegate {
             try await editor.apply(ConfigPatch(restore: .init(shellTabs: enabled)))
         } catch {
             setError(restoreError, ConfigEditor.message(for: error))
+        }
+    }
+
+    // MARK: - 外部のプログラムからの操作（add-automation-cli design D12）
+
+    @objc private func toggleAutomation(_ sender: NSButton) {
+        let enabled = sender.state == .on
+        Task { await setAutomationEnabled(enabled) }
+    }
+
+    /// 「外部のプログラムからのタブの操作を許可する」を保存する。保存中と、古いデーモンにつないでいる間は、
+    /// 表示を戻すだけで何も送らない。失敗したら元に戻してエラーを出す（`ConfigEditor` が戻す）。
+    func setAutomationEnabled(_ enabled: Bool) async {
+        guard !automationInFlight, config.settings.general.automationEnabled != nil else {
+            refresh(from: config.settings)
+            return
+        }
+        automationInFlight = true
+        defer { automationInFlight = false }
+        setError(automationError, nil)
+        do {
+            try await editor.apply(ConfigPatch(automation: .init(enabled: enabled)))
+        } catch {
+            setError(automationError, ConfigEditor.message(for: error))
         }
     }
 }
