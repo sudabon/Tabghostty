@@ -201,6 +201,100 @@ import Testing
     }
 }
 
+/// spec: attention-switcher「Attention Dock menu」の項目（add-attention-dock-menu tasks 1.1、design D1）。
+@Suite struct AttentionDockItemTests {
+    private func tab(
+        _ id: String,
+        _ state: String = "",
+        since: String = "",
+        agent: String = "claude",
+        cwd: String = "/Users/me/src/app",
+        memo: String = ""
+    ) -> SessionInfo {
+        SessionInfo(id: id, cwd: cwd, memo: memo, agent: agent, agentState: state, agentStateSince: since)
+    }
+
+    private struct Row {
+        var name: String
+        var sessions: [SessionInfo]
+        var unread: Set<String> = []
+        var active: String?
+        var expected: [AttentionDockItem]
+    }
+
+    private func item(_ id: String, _ title: String) -> AttentionDockItem {
+        AttentionDockItem(sessionID: id, title: title)
+    }
+
+    @Test func itemsAreTheBlockedTabsInTheAttentionOrder() {
+        let rows: [Row] = [
+            // Scenario: Oldest blocked first — working・未読は出ない。
+            Row(name: "oldest blocked first", sessions: [
+                tab("1"), tab("2", "blocked", since: "2026-12-09T10:05:00Z"), tab("3", "working"),
+                tab("4", "idle"), tab("5", "blocked", since: "2026-12-09T10:01:00Z"),
+            ], unread: ["4"], expected: [item("5", "app — Claude Code"), item("2", "app — Claude Code")]),
+            Row(name: "error, unread done, unread and working are left out", sessions: [
+                tab("e", "error", since: "2026-12-09T10:00:00Z"),
+                tab("d", "done", since: "2026-12-09T10:00:00Z"),
+                tab("u", "none"),
+                tab("w", "working", since: "2026-12-09T10:00:00Z"),
+                tab("b", "blocked", since: "2026-12-09T11:00:00Z"),
+            ], unread: ["d", "u"], expected: [item("b", "app — Claude Code")]),
+            Row(name: "missing or unparsable time goes last", sessions: [
+                tab("a", "blocked"), tab("b", "blocked", since: "yesterday"), tab("c", "blocked", since: "2026-12-09T10:01:00Z"),
+            ], expected: [item("c", "app — Claude Code"), item("a", "app — Claude Code"), item("b", "app — Claude Code")]),
+            Row(name: "equal times keep the sidebar order", sessions: [
+                tab("a", "blocked", since: "2026-12-09T10:01:00Z", cwd: "/x/one"),
+                tab("b", "blocked", since: "2026-12-09T10:01:00Z", cwd: "/x/two"),
+            ], expected: [item("a", "one — Claude Code"), item("b", "two — Claude Code")]),
+            // Scenario: Active tab is left out
+            Row(name: "active tab is left out", sessions: [
+                tab("a", "blocked", since: "2026-12-09T10:01:00Z"), tab("b", "working"),
+            ], active: "a", expected: []),
+            // Scenario: Item title — メモが無ければ作業ディレクトリの最後の要素。
+            Row(name: "title from the directory", sessions: [
+                tab("7", "blocked", since: "2026-12-09T10:01:00Z", cwd: "/Users/me/src/app"),
+            ], expected: [item("7", "app — Claude Code")]),
+            // Scenario: Memo is preferred — 1 行目を前後の空白を削って使う。
+            Row(name: "memo is preferred", sessions: [
+                tab("m", "blocked", agent: "codex", memo: " API の修正 "),
+                tab("n", "blocked", agent: "codex", memo: "\n  2 行目が先頭  \n3 行目"),
+                tab("o", "blocked", agent: "codex", memo: "   \n "),
+            ], expected: [item("m", "API の修正 — Codex"), item("n", "2 行目が先頭 — Codex"), item("o", "app — Codex")]),
+            Row(name: "agent names", sessions: [
+                tab("a", "blocked", agent: "claude"), tab("b", "blocked", agent: "codex"),
+                tab("c", "blocked", agent: "generic"), tab("d", "blocked", agent: "aider"),
+            ], expected: [
+                item("a", "app — Claude Code"), item("b", "app — Codex"),
+                item("c", "app — Generic TUI"), item("d", "app — aider"),
+            ]),
+            // Scenario: Nothing blocked
+            Row(name: "nothing blocked", sessions: [
+                tab("a", "working"), tab("b", "idle"), tab("c", "error"), tab("d", "done"),
+            ], unread: ["b", "d"], expected: []),
+            // Scenario: Daemon without program status（brief §1.2）
+            Row(name: "daemon without program status", sessions: [
+                tab("1", "idle"), tab("2", "working"), tab("3", "none"), tab("4", "blocked", since: "2026-12-09T10:01:00Z"),
+            ], unread: ["3"], expected: [item("4", "app — Claude Code")]),
+            Row(name: "empty list", sessions: [], expected: []),
+        ]
+        for row in rows {
+            let items = Attention.dockItems(sessions: row.sessions, unread: row.unread, activeID: row.active)
+            #expect(items == row.expected, "\(row.name)")
+        }
+    }
+
+    // ポップオーバーの行と同じ題とエージェント名になる。
+    @Test func titleMatchesThePopoverRow() {
+        let session = tab("7", "blocked", since: "2026-12-09T10:01:00Z", memo: "直す\n詳細")
+        let row = AttentionRowModel(
+            entry: AttentionEntry(sessionID: "7", group: .blocked), session: session, position: 1, now: Date()
+        )
+        let items = Attention.dockItems(sessions: [session], unread: [], activeID: nil)
+        #expect(items == [item("7", "\(row.title) — \(row.program)")])
+    }
+}
+
 /// spec: attention-switcher「Attention popover keyboard operation」（tasks 6.1、design D5）。
 @Suite struct AttentionNavigationTests {
     // 開いたとき先頭を選ぶ。

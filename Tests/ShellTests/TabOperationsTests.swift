@@ -567,4 +567,43 @@ import TerminalCore
         try await Task.sleep(for: .milliseconds(60))
         #expect(harness.sink.inputBytes.isEmpty)
     }
+
+    // MARK: - add-attention-dock-menu 2.3 Dock のメニューの項目
+
+    // Scenario: Oldest blocked first / Active tab is left out / Reflects the current state
+    @Test func dockItemsAreTheBlockedTabsExceptTheActiveOne() async throws {
+        let harness = try ShellHarness()
+        await harness.liveSessions([
+            agentTab("a", "idle"), agentTab("b", "blocked", since: "2026-12-09T10:05:00Z"),
+            agentTab("c", "working", since: "2026-12-09T10:00:00Z"), agentTab("d", "blocked", since: "2026-12-09T10:01:00Z"),
+        ])
+        harness.shell.select("a")
+        harness.shell.unread.markUnread("c")
+        #expect(harness.shell.attentionDockItems().map(\.sessionID) == ["d", "b"])
+
+        // アクティブにすると並ばない。
+        harness.shell.select("d")
+        #expect(harness.shell.attentionDockItems().map(\.sessionID) == ["b"])
+
+        // working になれば並ばない（開くたびに今の一覧から作る）。
+        await harness.deliver(.sessions([
+            agentTab("a", "idle"), agentTab("b", "working", since: "2026-12-09T10:06:00Z"),
+            agentTab("c", "working", since: "2026-12-09T10:00:00Z"), agentTab("d", "blocked", since: "2026-12-09T10:01:00Z"),
+        ]))
+        #expect(await waitUntil { harness.shell.attentionDockItems().isEmpty })
+    }
+
+    // Scenario: Sheet open — メモの編集シートを開いている間は「シートが開いている」。項目は出たまま。
+    @Test func memoEditorCountsAsAnOpenSheetForTheDockMenu() async throws {
+        let harness = try ShellHarness()
+        await harness.liveSessions([agentTab("a", "idle"), agentTab("b", "blocked", since: "2026-12-09T10:01:00Z")])
+        #expect(!harness.shell.isModalOpen)
+
+        harness.shell.sidebar.onEditMemo?("a")
+        let editor = try #require(harness.shell.activeMemoEditor)
+        #expect(harness.shell.isModalOpen)
+        #expect(harness.shell.attentionDockItems().map(\.sessionID) == ["b"])
+        editor.cancel(nil)
+        #expect(!harness.shell.isModalOpen)
+    }
 }

@@ -15,7 +15,8 @@ import UserNotifications
 /// 設定は `ConfigStore` に置き、アプリが前面に来たとき・設定画面を開いたとき・再接続したときに読み直す
 /// （phase4 design D4）。通知のクリックは `NotificationActivationCoordinator` でタブの選択につなぐ（design D2）。
 @MainActor
-public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, TabMenuActions, AppMenuActions {
+public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, TabMenuActions, AppMenuActions,
+    DockMenuActions {
     private var windowController: MainWindowController?
     private var coordinator: SessionCoordinator?
     private var shell: TabShellController?
@@ -268,15 +269,39 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValid
     /// 通知がクリックされた: アプリを前面に出してウィンドウを見せ、そのセッションがまだあれば選ぶ。
     /// セッション一覧を受け取る前なら、受け取ってから選ぶ。
     func activate(fromNotificationFor sid: String?) {
+        showMainWindow()
+        guard let sid else { return }
+        activation.receive(sessionID: sid) { [weak self] sid in
+            self?.shell?.select(sid)
+        }
+    }
+
+    /// アプリを前面に出し、メインウィンドウを見せる（しまっていれば戻す）。
+    private func showMainWindow() {
         NSApp.activate()
         if let window = windowController?.window {
             if window.isMiniaturized { window.deminiaturize(nil) }
             window.makeKeyAndOrderFront(nil)
         }
-        guard let sid else { return }
-        activation.receive(sessionID: sid) { [weak self] sid in
-            self?.shell?.select(sid)
-        }
+    }
+
+    // MARK: - Dock のメニュー（spec: attention-switcher「Attention Dock menu」、add-attention-dock-menu design D2・D3）
+
+    /// Dock のアイコンのメニューに、入力待ちのタブを足す。AppKit が開くたびに呼ぶので、今の状態から作る。
+    /// 起動中・起動失敗の画面と、入力待ちのタブが無いときは何も足さない。シートを開いている間は項目を無効にする。
+    public func applicationDockMenu(_ sender: NSApplication) -> NSMenu? {
+        guard let shell else { return nil }
+        return DockMenu.make(items: shell.attentionDockItems(), isEnabled: !shell.isModalOpen, target: self)
+    }
+
+    /// Dock のメニューで選んだ: アプリを前面に出してウィンドウを見せ、そのタブを選ぶ（サイドバーで選ぶのと同じ）。
+    /// タブが閉じられていれば `select` が何もしない。項目を作った後にシートを開いていれば、タブは選ばない。
+    @objc public func selectTabFromDockMenu(_ sender: Any?) {
+        showMainWindow()
+        guard let sid = (sender as? NSMenuItem)?.representedObject as? String,
+              let shell, !shell.isModalOpen
+        else { return }
+        shell.select(sid)
     }
 
     // MARK: - 設定画面（spec: settings-window）
@@ -369,6 +394,45 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValid
 @MainActor
 @objc protocol AppMenuActions {
     func showAboutPanel(_ sender: Any?)
+}
+
+/// Dock のメニューから送る操作（Dock のメニューの項目は target を明示して `AppDelegate` に届ける）。
+@MainActor
+@objc protocol DockMenuActions {
+    func selectTabFromDockMenu(_ sender: Any?)
+}
+
+/// Dock のアイコンのメニューに足す入力待ちのタブ（spec: attention-switcher「Attention Dock menu」。
+/// add-attention-dock-menu design D2）。
+@MainActor
+enum DockMenu {
+    /// 項目の上に置く無効の見出し。
+    static let headingTitle = "入力待ちのタブ"
+
+    /// 項目が無ければ nil を返す（Dock は標準の項目だけになる）。
+    /// - Parameters:
+    ///   - items: 並べる項目（`Attention.dockItems` の順）
+    ///   - isEnabled: タブの項目を有効にするか（メインウィンドウにシートを開いている間は false）
+    ///   - target: 項目を選んだときに `selectTabFromDockMenu(_:)` を受けるもの。target が nil のときの届け先に頼らない
+    static func make(items: [AttentionDockItem], isEnabled: Bool, target: AnyObject?) -> NSMenu? {
+        guard !items.isEmpty else { return nil }
+        let menu = NSMenu()
+        // 有効・無効は `isEnabled` で決める（validateMenuItem に任せない）。
+        menu.autoenablesItems = false
+        let heading = NSMenuItem(title: headingTitle, action: nil, keyEquivalent: "")
+        heading.isEnabled = false
+        menu.addItem(heading)
+        for dockItem in items {
+            let item = NSMenuItem(
+                title: dockItem.title, action: #selector(DockMenuActions.selectTabFromDockMenu(_:)), keyEquivalent: ""
+            )
+            item.target = target
+            item.representedObject = dockItem.sessionID
+            item.isEnabled = isEnabled
+            menu.addItem(item)
+        }
+        return menu
+    }
 }
 
 /// アプリメニュー（spec: app-shell「Application menu」）。
