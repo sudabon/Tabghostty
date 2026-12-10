@@ -1393,3 +1393,90 @@ func TestPublicConfigCarriesAutomationEnabled(t *testing.T) {
 		t.Fatalf("public config automation = %#v, want {\"enabled\": true}", decoded["automation"])
 	}
 }
+
+// Tabghostty: add-undo-close-tab — undo-close-tab「Undo close grace period
+// setting」(design D10).
+
+func TestUndoCloseGraceSecondsDefaultsToTen(t *testing.T) {
+	if got := Defaults().UndoClose.GraceSeconds; got != 10 {
+		t.Fatalf("Defaults().UndoClose.GraceSeconds = %d, want 10", got)
+	}
+	if got := newTestStore(t).Public().UndoClose.GraceSeconds; got != 10 {
+		t.Fatalf("new config has undo_close.grace_seconds = %d, want 10", got)
+	}
+	store := storeWithConfig(t, `{"port":8643,"restore":{"enabled":false}}`)
+	if got := store.Public().UndoClose.GraceSeconds; got != 10 {
+		t.Fatalf("config file without undo_close has grace_seconds = %d, want 10", got)
+	}
+}
+
+func TestExplicitZeroUndoCloseGraceSurvivesLoadAndPatch(t *testing.T) {
+	store := storeWithConfig(t, `{"undo_close":{"grace_seconds":0}}`)
+	if got := store.Public().UndoClose.GraceSeconds; got != 0 {
+		t.Fatalf("explicit grace_seconds=0 loaded as %d", got)
+	}
+	got, err := store.Patch(map[string]any{"font_size": 15})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.UndoClose.GraceSeconds != 0 {
+		t.Fatalf("grace_seconds = %d after patching another key, want 0", got.UndoClose.GraceSeconds)
+	}
+	reloaded, err := LoadOrCreate()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := reloaded.Public(); got.UndoClose.GraceSeconds != 0 || got.FontSize != 15 {
+		t.Fatalf("reloaded config = grace_seconds %d font_size %d, want 0 kept after saving", got.UndoClose.GraceSeconds, got.FontSize)
+	}
+}
+
+func TestOutOfRangeUndoCloseGraceInFileIsClamped(t *testing.T) {
+	for _, tt := range []struct {
+		raw  string
+		want int
+	}{
+		{`{"undo_close":{"grace_seconds":-1}}`, 0},
+		{`{"undo_close":{"grace_seconds":301}}`, 300},
+		{`{"undo_close":{"grace_seconds":300}}`, 300},
+	} {
+		store := storeWithConfig(t, tt.raw)
+		if got := store.Public().UndoClose.GraceSeconds; got != tt.want {
+			t.Fatalf("%s loaded as grace_seconds %d, want %d", tt.raw, got, tt.want)
+		}
+		// A clamped value must not make an unrelated patch fail validation.
+		if _, err := store.Patch(map[string]any{"font_size": 15}); err != nil {
+			t.Fatalf("%s: unrelated patch failed: %v", tt.raw, err)
+		}
+	}
+}
+
+func TestPatchUndoCloseGraceSeconds(t *testing.T) {
+	store := newTestStore(t)
+	for _, value := range []int{0, 300, 25} {
+		got, err := store.Patch(map[string]any{"undo_close": map[string]any{"grace_seconds": value}})
+		if err != nil {
+			t.Fatalf("Patch(grace_seconds=%d): %v", value, err)
+		}
+		if got.UndoClose.GraceSeconds != value || store.Get().UndoClose.GraceSeconds != value {
+			t.Fatalf("grace_seconds = %d, want %d", got.UndoClose.GraceSeconds, value)
+		}
+	}
+}
+
+func TestPatchRejectsOutOfRangeUndoCloseGrace(t *testing.T) {
+	store := newTestStore(t)
+	const wantErr = "undo_close.grace_seconds must be between 0 and 300"
+	for _, value := range []int{301, -1} {
+		_, err := store.Patch(map[string]any{"undo_close": map[string]any{"grace_seconds": value}})
+		if err == nil {
+			t.Fatalf("Patch(grace_seconds=%d) succeeded, want an error", value)
+		}
+		if err.Error() != wantErr {
+			t.Fatalf("Patch(grace_seconds=%d) error = %q, want %q", value, err.Error(), wantErr)
+		}
+		if got := store.Get().UndoClose.GraceSeconds; got != 10 {
+			t.Fatalf("a rejected patch changed grace_seconds to %d", got)
+		}
+	}
+}

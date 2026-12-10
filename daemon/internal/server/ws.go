@@ -100,7 +100,32 @@ func NewHub(manager *session.Manager, cfg *config.Store, logger *log.Logger) *Hu
 		h.mu.Unlock()
 	})
 	manager.SubscribeAgent(h.onAgentSnapshot)
+	// Tabghostty: add-undo-close-tab design D2. A hidden session's output
+	// stops reaching clients because no client stays attached to it.
+	manager.SetOnHide(h.detachHidden)
 	return h
+}
+
+// detachHidden ends every client's attachment to a session that was just
+// hidden, as if each client had detached; broadcastOutput then sends nothing
+// for it. Tabghostty: add-undo-close-tab design D2.
+func (h *Hub) detachHidden(id string) {
+	for _, c := range h.clientSnapshot() {
+		c.mu.Lock()
+		delete(c.attach, id)
+		delete(c.replaying, id)
+		delete(c.pending, id)
+		delete(c.pendingBytes, id)
+		delete(c.binary, id)
+		c.mu.Unlock()
+	}
+}
+
+// hiddenSession reports whether id is a session the user closed that is in
+// its grace period. No frame of any kind goes out for one.
+// Tabghostty: add-undo-close-tab design D2.
+func (h *Hub) hiddenSession(id string) bool {
+	return h.manager != nil && h.manager.IsHidden(id)
 }
 
 func (h *Hub) SetArbiterClock(clock notifyarbiter.Clock) {
@@ -165,6 +190,12 @@ func (h *Hub) handleClient(c *wsClient, msg clientMsg) {
 	case "attach":
 		s, ok := h.manager.Get(msg.SID)
 		if !ok {
+			// Tabghostty: add-undo-close-tab. A hidden session is not
+			// attached in advance either: its output must not reach this
+			// client, which attaches again once the session is listed.
+			if h.hiddenSession(msg.SID) {
+				return
+			}
 			c.mu.Lock()
 			c.attach[msg.SID] = true
 			c.setBinaryLocked(msg.SID, msg.Binary) // Tabghostty
@@ -188,6 +219,12 @@ func (h *Hub) handleClient(c *wsClient, msg clientMsg) {
 			c.pendingBytes[msg.SID] = 0
 			c.mu.Unlock()
 		})
+		// Tabghostty: add-undo-close-tab. Hidden between the lookup and the
+		// attach: undo the attach, as detachHidden would have.
+		if h.hiddenSession(msg.SID) {
+			h.detachHidden(msg.SID)
+			return
+		}
 		buf := start.Replay
 		const chunk = 24 * 1024
 		if start.Snapshot != nil && c.usesBinary(msg.SID) { // Tabghostty: terminal snapshot (ws_binary.go)
@@ -319,6 +356,11 @@ func (h *Hub) flushAttachPending(c *wsClient, sid string) (overflowed bool) {
 }
 
 func (h *Hub) broadcastStateFromEvent(s *session.Session, ev osc.Event) {
+	// Tabghostty: add-undo-close-tab design D2. Neither state nor a terminal
+	// notification goes out for a hidden session.
+	if h.hiddenSession(s.ID) {
+		return
+	}
 	switch ev.Kind {
 	case osc.EventNotify:
 		h.broadcastNotify(s, ev)
@@ -389,6 +431,12 @@ func (h *Hub) onAgentSnapshot(snap agentdetect.Snapshot) {
 	prev := h.lastAgent[snap.SessionID]
 	h.lastAgent[snap.SessionID] = snap.State
 	h.mu.Unlock()
+	// Tabghostty: add-undo-close-tab design D2. The state is remembered
+	// above, so a transition made while hidden is not announced later
+	// either; the reopened session's sessions frame carries its state.
+	if h.hiddenSession(snap.SessionID) {
+		return
+	}
 	h.broadcastAgentState(snap)
 
 	kind, body, ok := attentionEvent(prev, snap)
@@ -485,6 +533,9 @@ func (h *Hub) agentDisplayName(id string) string {
 }
 
 func (h *Hub) broadcastAgentState(snap agentdetect.Snapshot) {
+	if h.hiddenSession(snap.SessionID) { // Tabghostty: add-undo-close-tab design D2
+		return
+	}
 	payload := agentStateMsg(snap)
 	for _, c := range h.clientSnapshot() {
 		h.send(c, payload)

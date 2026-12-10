@@ -94,6 +94,22 @@ type AutomationConfig struct {
 	Enabled bool `json:"enabled"`
 }
 
+// Bounds of undo_close.grace_seconds. Tabghostty: add-undo-close-tab design D10.
+const (
+	MinUndoCloseGraceSeconds = 0
+	MaxUndoCloseGraceSeconds = 300
+)
+
+// UndoCloseConfig controls how long a tab the user closed stays alive but
+// hidden, so it can be reopened as the same session (undo-close-tab「Undo
+// close grace period setting」). GraceSeconds defaults to 10; 0 ends a closed
+// session at once. A config file without the key gets the default because the
+// file is unmarshalled over Defaults(), and an explicit 0 survives.
+// Tabghostty: add-undo-close-tab design D10.
+type UndoCloseConfig struct {
+	GraceSeconds int `json:"grace_seconds"`
+}
+
 // TrustRule is one user resume trust rule: the words a recorded resume
 // command must match one for one, where a word may be one of the placeholders
 // <uuid>, <path>, or <id>, and optionally the directory the command must
@@ -208,6 +224,7 @@ type Config struct {
 	ShiftEnterNewline   bool               `json:"shift_enter_newline"`
 	KeyBindings         KeyBindingsConfig  `json:"key_bindings"`
 	Automation          AutomationConfig   `json:"automation"` // Tabghostty: add-automation-cli
+	UndoClose           UndoCloseConfig    `json:"undo_close"` // Tabghostty: add-undo-close-tab
 	AuthToken           string             `json:"auth_token"`
 }
 
@@ -263,6 +280,7 @@ func Defaults() Config {
 			Attention:     defaultAttentionKey,
 		},
 		Automation: AutomationConfig{Enabled: true},
+		UndoClose:  UndoCloseConfig{GraceSeconds: 10},
 	}
 }
 
@@ -386,6 +404,11 @@ func (s *Store) applyDefaults() {
 	}
 	// automation.enabled needs no fill-in either: a missing key stays at the
 	// default true and an explicit false survives (add-automation-cli D10).
+	// undo_close.grace_seconds likewise keeps an explicit 0. A value outside
+	// 0–300 read from the file is clamped rather than rejected, because loading
+	// never validates; a negative value is taken as "no grace period".
+	// Tabghostty: add-undo-close-tab design D10.
+	s.cfg.UndoClose.GraceSeconds = min(max(s.cfg.UndoClose.GraceSeconds, MinUndoCloseGraceSeconds), MaxUndoCloseGraceSeconds)
 	// restore.enabled, restore.shell_tabs and restore.max_age_hours need no
 	// fill-in. Unmarshalling over Defaults() leaves a missing key at its
 	// default, so an absent key lands on true / true / 72 while an explicit
@@ -527,6 +550,10 @@ func validate(cfg Config) error {
 	}
 	if err := validateRestore(cfg.Restore); err != nil {
 		return err
+	}
+	// Tabghostty: add-undo-close-tab design D10.
+	if g := cfg.UndoClose.GraceSeconds; g < MinUndoCloseGraceSeconds || g > MaxUndoCloseGraceSeconds {
+		return fmt.Errorf("undo_close.grace_seconds must be between %d and %d", MinUndoCloseGraceSeconds, MaxUndoCloseGraceSeconds)
 	}
 	return nil
 }

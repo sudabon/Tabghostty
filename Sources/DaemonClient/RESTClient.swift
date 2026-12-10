@@ -119,6 +119,15 @@ public final class RESTClient: Sendable {
         _ = try await request("DELETE", "/api/sessions/\(Self.escapePathComponent(id))")
     }
 
+    /// `POST /api/sessions/reopen-closed`。最も新しく閉じたタブを戻す（spec: undo-close-tab「Reopen the most recently
+    /// closed tab」）。猶予の間なら同じ ID のセッション、それ以降は新しいセッションが返る。戻せるものが無ければ、
+    /// `status` が 404 の `RESTError` を投げる。
+    public func reopenClosedSession() async throws -> SessionInfo {
+        let path = "/api/sessions/reopen-closed"
+        let data = try await request("POST", path)
+        return try decodeSession(data, method: "POST", path: path)
+    }
+
     /// `PATCH /api/sessions/{id}` で `memo` を変える（空ならメモを消す）。
     @discardableResult
     public func updateSessionMemo(id: String, memo: String) async throws -> SessionInfo {

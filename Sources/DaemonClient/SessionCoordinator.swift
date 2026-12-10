@@ -8,6 +8,8 @@ public protocol SessionAPI: Sendable {
     func restartSession(id: String) async throws -> SessionInfo
     func duplicateSession(id: String) async throws -> SessionInfo
     func deleteSession(id: String) async throws
+    /// 最も新しく閉じたタブを戻す（add-undo-close-tab）。戻せるものが無ければ 404 の `RESTError` を投げる。
+    func reopenClosedSession() async throws -> SessionInfo
     @discardableResult
     func updateSessionMemo(id: String, memo: String) async throws -> SessionInfo
     @discardableResult
@@ -318,6 +320,33 @@ public final class SessionCoordinator {
     public func closeSession(_ id: String) async {
         do {
             try await api.deleteSession(id: id)
+        } catch {
+            onTransientMessage?(error.localizedDescription)
+        }
+    }
+
+    /// 閉じたタブを戻せる接続か（`hello` の `caps` に `undo_close` がある。spec: undo-close-tab「Undo close capability
+    /// value」）。`hello` を送らないデーモンと、切断している間は false。
+    public var canReopenClosedSession: Bool {
+        store.capabilities.contains(Self.undoCloseCapability)
+    }
+
+    /// 閉じたタブを戻す機能の値。
+    public nonisolated static let undoCloseCapability = "undo_close"
+
+    /// デーモンに戻せる閉じたタブが無かったときに知らせる文。
+    public nonisolated static let nothingToReopenMessage = "戻せる閉じたタブはありません"
+
+    /// 最も新しく閉じたタブを戻し、戻ったセッションを一覧に入った時点でアクティブにする（複製と同じ。spec: undo-close-tab
+    /// 「Reopen a closed tab from the app」）。接続が `undo_close` を宣言していなければ何も送らない。戻せるものが無い（404）
+    /// ときはアクティブを変えずに短く知らせ、それ以外の失敗はエラーを知らせる。
+    public func reopenClosedSession() async {
+        guard canReopenClosedSession else { return }
+        do {
+            let session = try await api.reopenClosedSession()
+            activate(session.id)
+        } catch let error as RESTError where error.status == 404 {
+            onTransientMessage?(Self.nothingToReopenMessage)
         } catch {
             onTransientMessage?(error.localizedDescription)
         }

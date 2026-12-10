@@ -190,6 +190,56 @@ import TerminalCore
         #expect(!harness.shell.terminalArea.isEmptyStateVisible)
     }
 
+    // MARK: - 閉じたタブを開く（spec: keyboard-shortcuts「Reopen closed tab shortcut」、undo-close-tab）
+
+    // Scenario: Older daemon — `caps` に `undo_close` が無ければ使えず、要求も送らない。
+    @Test func reopenClosedTabFollowsTheUndoCloseCapability() async throws {
+        let harness = try ShellHarness()
+        await harness.liveSessions([session("a")])
+        #expect(!harness.shell.canReopenClosedTab)
+        harness.shell.reopenClosedTab()
+        try await Task.sleep(for: .milliseconds(50))
+        #expect(harness.api.calls.isEmpty)
+
+        await harness.deliver(.hello(caps: ["undo_close"]))
+        #expect(harness.shell.canReopenClosedTab)
+        harness.shell.reopenClosedTab()
+        #expect(await waitUntil { harness.api.calls == ["reopen"] })
+        await harness.deliver(.sessions([session("a"), session("reopened")]))
+        #expect(await waitUntil { harness.store.activeSessionID == "reopened" })
+    }
+
+    // Scenario: Memo editor open — メモの編集シートを開いている間は使えない。
+    @Test func reopenClosedTabIsUnavailableWhileTheMemoEditorIsOpen() async throws {
+        let harness = try ShellHarness()
+        await harness.deliver(.hello(caps: ["undo_close"]))
+        await harness.liveSessions([session("a")])
+        harness.shell.sidebar.onEditMemo?("a")
+        let editor = try #require(harness.shell.activeMemoEditor)
+        #expect(!harness.shell.canReopenClosedTab)
+        harness.shell.reopenClosedTab()
+        try await Task.sleep(for: .milliseconds(50))
+        #expect(harness.api.calls.isEmpty)
+        editor.cancel(nil)
+        #expect(harness.shell.canReopenClosedTab)
+    }
+
+    // Scenario: Reopen from the empty state — 戻ったタブが一覧に入ると、空の画面が消えてアクティブになる。
+    @Test func reopeningFromTheEmptyStateHidesIt() async throws {
+        let harness = try ShellHarness(settings: TabSettings(quitWhenNoTabs: false))
+        await harness.deliver(.hello(caps: ["undo_close"]))
+        await harness.liveSessions([session("a")])
+        await harness.deliver(.sessions([]))
+        #expect(harness.shell.terminalArea.isEmptyStateVisible)
+
+        harness.shell.reopenClosedTab()
+        #expect(await waitUntil { harness.api.calls == ["reopen"] })
+        await harness.liveSessions([session("reopened")])
+        #expect(!harness.shell.terminalArea.isEmptyStateVisible)
+        #expect(harness.store.activeSessionID == "reopened")
+        #expect(harness.terminalView.controller === harness.coordinator.controller(for: "reopened"))
+    }
+
     // 起動したときにセッションを作れなかったら（シェルの設定が誤っているなど）、空の画面のままにせず「新規タブ」を出す。
     @Test func aFailedStartupSessionShowsTheEmptyState() async throws {
         let harness = try ShellHarness()

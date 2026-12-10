@@ -41,6 +41,10 @@ var capabilityEntries = []capabilityEntry{
 	// Tabghostty: add-automation-cli (automation-cli「Automation capability
 	// value」). Announced while automation.enabled is on.
 	{value: "automation", enabled: automationCapEnabled},
+	// Tabghostty: add-undo-close-tab (undo-close-tab「Undo close capability
+	// value」). Always announced: with undo_close.grace_seconds at 0 a closed
+	// tab can still be reopened from the recently closed list.
+	{value: "undo_close"},
 }
 
 func automationCapEnabled(h *Hub) bool {

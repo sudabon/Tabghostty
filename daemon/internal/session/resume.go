@@ -293,7 +293,9 @@ func (e *ResumeRejectedError) Error() string { return "resume report rejected: "
 // for a session that does not exist or has exited, and a
 // *ResumeRejectedError, leaving every record as it was, otherwise.
 func (m *Manager) ReportHookResume(id string, rep HookResumeReport) error {
-	s, ok := m.Get(id)
+	// Tabghostty: add-undo-close-tab design D7. A hidden session keeps
+	// running, so its record keeps following its agent (/clear and so on).
+	s, ok := m.lookup(id)
 	if !ok {
 		return ErrNotFound
 	}
@@ -417,7 +419,9 @@ func (m *Manager) subscribeResume(e *agentdetect.Engine) func() {
 		return func() {}
 	}
 	return e.Subscribe(func(snap agentdetect.Snapshot) {
-		if s, ok := m.Get(snap.SessionID); ok {
+		// lookup: a hidden session's hook record keeps its lifetime
+		// (add-undo-close-tab design D7).
+		if s, ok := m.lookup(snap.SessionID); ok {
 			m.evaluateHookLifetime(s, snap.AgentID)
 		}
 	})
