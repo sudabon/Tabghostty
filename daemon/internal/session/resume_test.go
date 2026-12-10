@@ -371,9 +371,10 @@ func TestResumeOwnerExitRemovesOnlyThatRecord(t *testing.T) {
 	if _, ok := store.LastTime(child.Process.Pid); ok {
 		t.Fatal("the exited process's last accepted time was kept")
 	}
-	if !strings.Contains(logs.String(), fmt.Sprintf("pid %d): the process exited", child.Process.Pid)) {
-		t.Fatalf("log %q, want the removal logged", logs.String())
-	}
+	// The timer removes the record before it writes the log line.
+	waitUntil(t, "the removal log line", func() bool {
+		return strings.Contains(logs.String(), fmt.Sprintf("pid %d): the process exited", child.Process.Pid))
+	})
 }
 
 // hookLifetimeManager is a Manager with no PTY and no fallback loop, whose
