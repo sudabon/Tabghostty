@@ -228,7 +228,21 @@ public func spawnDetachedProcess(executablePath: String, arguments: [String], lo
         throw DetachedProcessError(operation: "posix_spawnattr_init", code: code)
     }
     defer { posix_spawnattr_destroy(&attributes) }
-    let flags = Int16(POSIX_SPAWN_SETSID | POSIX_SPAWN_CLOEXEC_DEFAULT)
+    // posix_spawn は呼び出したスレッドのシグナルマスクと SIG_IGN の扱いを子に引き継ぐ。協調スレッドは
+    // SIGWINCH などをブロックしており、デーモンからセッションのシェルまで伝わるので、既定の状態に戻す。
+    var emptyMask = sigset_t()
+    sigemptyset(&emptyMask)
+    code = posix_spawnattr_setsigmask(&attributes, &emptyMask)
+    guard code == 0 else {
+        throw DetachedProcessError(operation: "posix_spawnattr_setsigmask", code: code)
+    }
+    var allSignals = sigset_t()
+    sigfillset(&allSignals)
+    code = posix_spawnattr_setsigdefault(&attributes, &allSignals)
+    guard code == 0 else {
+        throw DetachedProcessError(operation: "posix_spawnattr_setsigdefault", code: code)
+    }
+    let flags = Int16(POSIX_SPAWN_SETSID | POSIX_SPAWN_CLOEXEC_DEFAULT | POSIX_SPAWN_SETSIGMASK | POSIX_SPAWN_SETSIGDEF)
     code = posix_spawnattr_setflags(&attributes, flags)
     guard code == 0 else {
         throw DetachedProcessError(operation: "posix_spawnattr_setflags", code: code)
