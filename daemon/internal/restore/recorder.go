@@ -37,6 +37,10 @@ type Observed struct {
 	// Flags are the record's kept flags. Only an agent entry whose argv came
 	// from a Claude Code hook carries them. Tabghostty: resume-keep-flags.
 	Flags []string
+	// Cols and Rows are the tab's terminal size. Every entry, agent or
+	// shell, carries them. Tabghostty: restore-tab-size design D1.
+	Cols int
+	Rows int
 }
 
 // hookClaudeSource is the resume source of a Claude Code hook record, the only
@@ -82,6 +86,9 @@ func record(observed []Observed, overrides map[string]string, now time.Time) []R
 			SeenAt:             now,
 			Kind:               KindShell,
 			NotificationsMuted: o.NotificationsMuted,
+			// Tabghostty: restore-tab-size design D1.
+			Cols: o.Cols,
+			Rows: o.Rows,
 		}
 		if Restorable(o.Agent, overrides) {
 			e.Kind = KindAgent

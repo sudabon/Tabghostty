@@ -51,6 +51,13 @@ type Entry struct {
 	ResumeFlags []string `json:"resume_flags,omitempty"`
 	// NotificationsMuted is whether the tab's notifications were muted.
 	NotificationsMuted bool `json:"notifications_muted,omitempty"`
+	// Cols and Rows are the tab's terminal size: the size a client last
+	// resized it to, or the size it was created with. Zero means unknown.
+	// They are read as int so a hand-edited value out of range cannot make
+	// the whole snapshot unreadable; restoring checks the range. Adding them
+	// did not change Version. Tabghostty: restore-tab-size design D1.
+	Cols int `json:"cols,omitempty"`
+	Rows int `json:"rows,omitempty"`
 }
 
 // Snapshot is the on-disk form of the recorded session set.
@@ -132,6 +139,9 @@ func Load(path string) (Snapshot, error) {
 			e.ResumeSource = ""
 			e.ResumeFlags = nil
 			e.NotificationsMuted = false
+			// Tabghostty: restore-tab-size design D1.
+			e.Cols = 0
+			e.Rows = 0
 		}
 	case 2:
 		for i := range snap.Sessions {

@@ -378,3 +378,79 @@ func TestLiveRestoreFeedsSavedScreensAboveTheSeparator(t *testing.T) {
 		}
 	}
 }
+
+// Tabghostty: restore-tab-size — against real shells, a restored tab is
+// created at its recorded size before any resize reaches it, and the recorder
+// writes a tab's size into restore.json (spec session-restore「Recording tab
+// size」「Restoring at the recorded size」).
+func TestLiveRestoreCreatesTabsAtTheRecordedSize(t *testing.T) {
+	mgr, snapshotPath := liveRestoreEnv(t, `{"enabled":true,"max_sessions":8,"max_age_hours":72,
+		"shell_tabs":true,"max_shell_tabs":32,"commands":{"claude":"stty size"}}`)
+
+	root := t.TempDir()
+	shellDir, agentDir := filepath.Join(root, "shell"), filepath.Join(root, "agent")
+	for _, p := range []string{shellDir, agentDir} {
+		if err := os.MkdirAll(p, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// The agent's resume command is `stty size`, so what it prints is the size
+	// the resume command started at.
+	snap := restore.Snapshot{UpdatedAt: time.Now(), Sessions: []restore.Entry{
+		{Order: 0, Cwd: shellDir, Kind: restore.KindShell, SeenAt: time.Now(), Cols: 150, Rows: 50},
+		{Order: 1, Cwd: agentDir, Agent: "claude", Kind: restore.KindAgent, SeenAt: time.Now(), Cols: 176, Rows: 63},
+	}}
+	if err := restore.Save(snapshotPath, snap); err != nil {
+		t.Fatal(err)
+	}
+
+	cfg := config.RestoreConfig{
+		Enabled: true, MaxSessions: 8, MaxAgeHours: 72, ShellTabs: true, MaxShellTabs: 32,
+		Commands: map[string]string{"claude": "stty size"},
+	}
+	if got := runRestore(mgr, cfg, snapshotPath, "", nil); got != 2 {
+		t.Fatalf("restored = %d, want 2", got)
+	}
+	list := mgr.List()
+	if len(list) != 2 {
+		t.Fatalf("sessions = %d, want 2", len(list))
+	}
+
+	waitForOutput(t, mgr, list[1].ID, "63 176")
+	shell, ok := mgr.Get(list[0].ID)
+	if !ok {
+		t.Fatal("shell tab went away")
+	}
+	if err := shell.Write([]byte("stty size\n")); err != nil {
+		t.Fatal(err)
+	}
+	waitForOutput(t, mgr, list[0].ID, "50 150")
+}
+
+func TestLiveRestoreRecordsTheResizedTabSize(t *testing.T) {
+	mgr, snapshotPath := liveRestoreEnv(t, `{"enabled":true,"max_sessions":8,"max_age_hours":72}`)
+
+	s, err := mgr.Create(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Resize(176, 63); err != nil {
+		t.Fatal(err)
+	}
+	recordOnce(t, snapshotPath, mgr, config.RestoreConfig{})
+
+	data, err := os.ReadFile(snapshotPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(data), `"cols": 176`) || !strings.Contains(string(data), `"rows": 63`) {
+		t.Fatalf("restore.json = %s, want cols 176 and rows 63", data)
+	}
+	snap, err := restore.Load(snapshotPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(snap.Sessions) != 1 || snap.Sessions[0].Cols != 176 || snap.Sessions[0].Rows != 63 {
+		t.Fatalf("sessions = %+v, want one entry at 176x63", snap.Sessions)
+	}
+}

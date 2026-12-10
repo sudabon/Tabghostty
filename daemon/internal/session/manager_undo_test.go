@@ -571,3 +571,79 @@ func TestCloseEndsHiddenSessions(t *testing.T) {
 		t.Fatalf("the grace period ended after Close: %+v", got)
 	}
 }
+
+// Tabghostty: restore-tab-size — a reopened tab keeps the size it was closed
+// at (design D3; spec undo-close-tab「Reopened tabs keep their size」).
+
+func TestReopenedEntryKeepsTheClosedTabSize(t *testing.T) {
+	m := undoManager(t, `,"undo_close":{"grace_seconds":1}`)
+	s := mustCreate(t, m, t.TempDir())
+	if err := s.Resize(150, 50); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.Delete(s.ID); err != nil {
+		t.Fatal(err)
+	}
+	waitWithin(t, "the recently closed entry", 5*time.Second, func() bool {
+		item, ok := closedTab(m, s.ID)
+		return ok && !item.Hidden
+	})
+
+	ns, err := m.ReopenClosed()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ns.ID == s.ID {
+		t.Fatalf("reopened the same session %s, want a new one", ns.ID)
+	}
+	if info := ns.Info(); info.Cols != 150 || info.Rows != 50 {
+		t.Fatalf("info size = %dx%d, want 150x50", info.Cols, info.Rows)
+	}
+	if rows, cols := ptySize(t, ns); cols != 150 || rows != 50 {
+		t.Fatalf("PTY = %d cols x %d rows, want 150x50", cols, rows)
+	}
+	// No resize has been sent: the new shell sees the closed tab's size.
+	mustWrite(t, ns, "stty size\n")
+	waitOutput(t, ns, "50 150")
+}
+
+func TestReopenedEntryWithoutASizeUsesTheDefault(t *testing.T) {
+	m := undoManager(t, "")
+	addClosedEntry(m, closedEntry{ID: "former", Cwd: t.TempDir()})
+
+	ns, err := m.ReopenClosed()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info := ns.Info(); info.Cols != 120 || info.Rows != 40 {
+		t.Fatalf("info size = %dx%d, want the default 120x40", info.Cols, info.Rows)
+	}
+	if rows, cols := ptySize(t, ns); cols != 120 || rows != 40 {
+		t.Fatalf("PTY = %d cols x %d rows, want 120x40", cols, rows)
+	}
+}
+
+func TestReopenWithinTheGracePeriodKeepsTheSize(t *testing.T) {
+	m := undoManager(t, "") // the default ten seconds
+	s := mustCreate(t, m, t.TempDir())
+	if err := s.Resize(176, 63); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.Delete(s.ID); err != nil {
+		t.Fatal(err)
+	}
+
+	got, err := m.ReopenClosed()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got != s {
+		t.Fatalf("reopened %s, want the same session %s", got.ID, s.ID)
+	}
+	if info := got.Info(); info.Cols != 176 || info.Rows != 63 {
+		t.Fatalf("info size = %dx%d, want 176x63", info.Cols, info.Rows)
+	}
+	if rows, cols := ptySize(t, got); cols != 176 || rows != 63 {
+		t.Fatalf("PTY = %d cols x %d rows, want 176x63", cols, rows)
+	}
+}

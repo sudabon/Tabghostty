@@ -327,7 +327,7 @@ func TestCreateRestoredPassesThePreamble(t *testing.T) {
 	defer m.Close()
 
 	preamble := []byte("saved screen\r\n")
-	s, err := m.CreateRestored(t.TempDir(), "memo", true, preamble)
+	s, err := m.CreateRestored(t.TempDir(), "memo", true, preamble, Size{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -338,7 +338,7 @@ func TestCreateRestoredPassesThePreamble(t *testing.T) {
 		t.Fatalf("info = %+v, want the memo and the mute", info)
 	}
 
-	plain, err := m.CreateRestored(t.TempDir(), "", false, nil)
+	plain, err := m.CreateRestored(t.TempDir(), "", false, nil, Size{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -356,7 +356,7 @@ func TestManagerExportFinalScreen(t *testing.T) {
 	if _, err := m.ExportFinalScreen("missing"); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("export of an unknown session = %v, want ErrNotFound", err)
 	}
-	s, err := m.CreateRestored(t.TempDir(), "", false, []byte("\x1b[31mFAIL\x1b[0m\r\n"))
+	s, err := m.CreateRestored(t.TempDir(), "", false, []byte("\x1b[31mFAIL\x1b[0m\r\n"), Size{})
 	if err != nil {
 		t.Fatal(err)
 	}

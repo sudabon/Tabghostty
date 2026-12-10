@@ -32,6 +32,10 @@ type closedEntry struct {
 	Resume *resume.Record
 	// ClosedAt is the time of the close request.
 	ClosedAt time.Time
+	// Cols and Rows are the tab's terminal size when its session ended,
+	// which is its size at the close request: no client resizes a hidden
+	// session. Zero when not known. Tabghostty: restore-tab-size design D3.
+	Cols, Rows uint16
 
 	// seq orders close requests across hidden sessions and entries; a larger
 	// seq was closed later.

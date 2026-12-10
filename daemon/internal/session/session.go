@@ -147,6 +147,12 @@ type Info struct {
 	// Resumable is whether the session holds a resume record. The record
 	// itself is never listed. Tabghostty: add-precise-agent-resume.
 	Resumable bool `json:"resumable"`
+	// Cols and Rows are the session's terminal size, for the restore
+	// recorder. They are not in the JSON, so the session list sent to
+	// clients and `ls --json` stay as they were. Tabghostty: restore-tab-size
+	// design D2.
+	Cols uint16 `json:"-"`
+	Rows uint16 `json:"-"`
 }
 
 const MaxMemoRunes = 30
@@ -177,6 +183,9 @@ func (s *Session) Info() Info {
 		RunMs:              s.LastRunMs,
 		AgentState:         string(agentdetect.StateNone),
 		Resumable:          s.resume != nil && s.resume.Has(),
+		// Tabghostty: restore-tab-size design D2.
+		Cols: s.Cols,
+		Rows: s.Rows,
 	}
 	if s.State == StateRunning && !s.RunStarted.IsZero() {
 		info.RunMs = time.Since(s.RunStarted).Milliseconds()

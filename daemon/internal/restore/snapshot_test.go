@@ -504,3 +504,83 @@ func TestSnapshotWithResumeFlagsReadsWithoutTheField(t *testing.T) {
 		t.Fatalf("read %+v, want version 2 with argv %q", old, argv)
 	}
 }
+
+// Tabghostty: restore-tab-size — session-restore「Recording tab size」(design
+// D1).
+
+func TestSnapshotRoundTripsTabSize(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "restore.json")
+	e := Entry{Order: 0, Cwd: "/a", Agent: "claude", Kind: KindAgent, SeenAt: time.Now(), Cols: 176, Rows: 63}
+	if err := Save(path, Snapshot{Sessions: []Entry{e}}); err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(data), `"cols": 176`) || !strings.Contains(string(data), `"rows": 63`) {
+		t.Fatalf("file has no cols and rows:\n%s", data)
+	}
+
+	snap, err := Load(path)
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if len(snap.Sessions) != 1 || snap.Sessions[0].Cols != 176 || snap.Sessions[0].Rows != 63 {
+		t.Fatalf("sessions = %+v, want cols 176 and rows 63 back", snap.Sessions)
+	}
+}
+
+func TestSnapshotLeavesAnUnknownTabSizeOut(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "restore.json")
+	e := Entry{Order: 0, Cwd: "/a", Kind: KindShell, SeenAt: time.Now()}
+	if err := Save(path, Snapshot{Sessions: []Entry{e}}); err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var raw struct {
+		Sessions []map[string]json.RawMessage `json:"sessions"`
+	}
+	if err := json.Unmarshal(data, &raw); err != nil {
+		t.Fatal(err)
+	}
+	if len(raw.Sessions) != 1 {
+		t.Fatalf("sessions on disk = %s, want 1", data)
+	}
+	for _, key := range []string{"cols", "rows"} {
+		if _, ok := raw.Sessions[0][key]; ok {
+			t.Fatalf("file has %q for an unknown size:\n%s", key, data)
+		}
+	}
+}
+
+func TestSnapshotVersion1DropsTabSize(t *testing.T) {
+	path := writeRaw(t, `{"version":1,"sessions":[{"order":0,"cwd":"/a","agent":"claude","seen_at":"2026-08-19T10:30:00Z",
+	  "cols":176,"rows":63}]}`)
+
+	snap, err := Load(path)
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if len(snap.Sessions) != 1 || snap.Sessions[0].Cols != 0 || snap.Sessions[0].Rows != 0 {
+		t.Fatalf("sessions = %+v, want cols and rows dropped from a version 1 entry", snap.Sessions)
+	}
+}
+
+// A hand-edited size out of any usable range must not make the whole snapshot
+// unreadable: Load keeps the values, and restoring checks the range.
+func TestSnapshotReadsAnOutOfRangeTabSize(t *testing.T) {
+	path := writeRaw(t, `{"version":2,"sessions":[{"order":0,"cwd":"/a","kind":"shell","seen_at":"2026-08-19T10:30:00Z",
+	  "cols":70000,"rows":-1}]}`)
+
+	snap, err := Load(path)
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if len(snap.Sessions) != 1 || snap.Sessions[0].Cols != 70000 || snap.Sessions[0].Rows != -1 {
+		t.Fatalf("sessions = %+v, want cols 70000 and rows -1 read as they are", snap.Sessions)
+	}
+}

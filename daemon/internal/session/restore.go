@@ -15,6 +15,27 @@ const (
 	readyPollTimeout = 2000 * time.Millisecond
 )
 
+// Size is a terminal size to create a session at. The zero Size means the
+// default size of a new session. Tabghostty: restore-tab-size design D3.
+type Size struct {
+	Cols, Rows uint16
+}
+
+// maxRestoreDim is the largest dimension RestoreSize accepts, the same bound a
+// client's resize is held to.
+const maxRestoreDim = 10000
+
+// RestoreSize returns the Size for a recorded size: cols by rows when both are
+// from 1 to maxRestoreDim, and otherwise the zero Size, so a tab with a size
+// that is missing or out of range in either dimension is created at the
+// default in both. Tabghostty: restore-tab-size design D3.
+func RestoreSize(cols, rows int) Size {
+	if cols < 1 || cols > maxRestoreDim || rows < 1 || rows > maxRestoreDim {
+		return Size{}
+	}
+	return Size{Cols: uint16(cols), Rows: uint16(rows)}
+}
+
 // CreateRestored creates a session at cwd carrying memo and the recorded
 // notification mute. It exists so restore can reproduce a recorded tab, agent
 // or shell, in one step; everything else about the session is identical to a
@@ -22,12 +43,16 @@ const (
 // of its output, before anything its new shell writes (CreateOpts.Preamble);
 // nil for none. Tabghostty: restore-scrollback design D5.
 //
+// size is the size the session's terminal is created at, so its shell and any
+// command typed into it see that size from the start; the zero Size means the
+// default. Tabghostty: restore-tab-size design D3.
+//
 // The mute is in place when this returns, so it is set before any resume
 // command is typed into the tab. No change is announced: restore runs before
 // any client can connect, and a client that connects later reads the mute from
 // the session list.
-func (m *Manager) CreateRestored(cwd, memo string, notificationsMuted bool, preamble []byte) (*Session, error) {
-	s, err := m.create(cwd, "", preamble)
+func (m *Manager) CreateRestored(cwd, memo string, notificationsMuted bool, preamble []byte, size Size) (*Session, error) {
+	s, err := m.create(cwd, "", preamble, size)
 	if err != nil {
 		return nil, err
 	}
