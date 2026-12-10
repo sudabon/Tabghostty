@@ -234,11 +234,19 @@ public final class VTTerminal {
         try Self.checkGrid(cols: cols, rows: rows)
         let width = UInt32(max(0, cellWidthPx))
         let height = UInt32(max(0, cellHeightPx))
-        try Self.check(
-            ghostty_terminal_resize(handle, UInt16(cols), UInt16(rows), width, height),
-            "ghostty_terminal_resize"
-        )
+        let previousSizeReport = sizeReport
+        // `ghostty_terminal_resize` の実行中に `GHOSTTY_TERMINAL_OPT_SIZE` コールバックが呼ばれても
+        // 新しいサイズを返せるように先に更新し、失敗したら元の値へ戻す。
         sizeReport = GhosttySizeReportSize(rows: UInt16(rows), columns: UInt16(cols), cell_width: width, cell_height: height)
+        do {
+            try Self.check(
+                ghostty_terminal_resize(handle, UInt16(cols), UInt16(rows), width, height),
+                "ghostty_terminal_resize"
+            )
+        } catch {
+            sizeReport = previousSizeReport
+            throw error
+        }
         mouseEncoder?.needsSync = true
     }
 

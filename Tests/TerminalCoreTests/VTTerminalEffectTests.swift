@@ -61,6 +61,41 @@ import Testing
         #expect(terminal.rows == 24)
     }
 
+    // Requirement: Resize with cell pixel size — Scenario: Mode 2048 in-band size report on resize
+    @Test func mode2048ResizeEmitsInBandSizeReportWithNewSizeAndDevicePixels() throws {
+        let terminal = try VTTerminal(cols: 60, rows: 20, maxScrollback: 1000, cellWidthPx: 16, cellHeightPx: 34)
+        terminal.write(bytes("\u{1b}[?2048h"))
+        _ = terminal.takeEffects()
+
+        try terminal.resize(cols: 120, rows: 40, cellWidthPx: 16, cellHeightPx: 34)
+        let effects = terminal.takeEffects()
+        // CSI 48 ; rows ; cols ; heightPx ; widthPx t（40 * 34 = 1360, 120 * 16 = 1920）
+        #expect(effects.contains(.ptyWrite(bytes("\u{1b}[48;40;120;1360;1920t"))))
+    }
+
+    // Requirement: Resize with cell pixel size — Scenario: Failed resize preserves previous reported size
+    @Test func failedResizePreservesPreviousReportedSize() throws {
+        let terminal = try VTTerminal(cols: 80, rows: 24, maxScrollback: 1000, cellWidthPx: 16, cellHeightPx: 34)
+        _ = terminal.takeEffects()
+
+        #expect(throws: VTError.self) {
+            try terminal.resize(cols: 0, rows: 24, cellWidthPx: 8, cellHeightPx: 17)
+        }
+        #expect(throws: VTError.self) {
+            try terminal.resize(cols: 70_000, rows: 24, cellWidthPx: 8, cellHeightPx: 17)
+        }
+
+        terminal.write(bytes("\u{1b}[18t"))
+        #expect(terminal.takeEffects() == [.ptyWrite(bytes("\u{1b}[8;24;80t"))])
+
+        terminal.write(bytes("\u{1b}[16t"))
+        #expect(terminal.takeEffects() == [.ptyWrite(bytes("\u{1b}[6;34;16t"))])
+        #expect(terminal.cols == 80)
+        #expect(terminal.rows == 24)
+        #expect(terminal.cellWidthPx == 16)
+        #expect(terminal.cellHeightPx == 34)
+    }
+
     // Requirement: Configurable scrollback limit — Scenario: Limit enforced
     @Test func scrollbackIsLimited() throws {
         let terminal = try VTTerminal(cols: 80, rows: 24, maxScrollback: 100)

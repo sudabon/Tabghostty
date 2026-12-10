@@ -513,18 +513,21 @@ public actor TerminalController {
             return
         }
         viewGrid = grid
+        let gridChanged = previous?.cols != grid.cols || previous?.rows != grid.rows
+        // mode 2048 のサイズ報告（input フレーム）より先に resize フレームを送り、
+        // デーモンが PTY のサイズ（TIOCSWINSZ）を更新してから in-band 報告が届くようにする。
+        if phase == .live, gridChanged {
+            sendViewSize()
+        }
         // mode 2048 のサイズ報告が出ることがある。リサイズは同期出力の保留も解く。
         routeEffects()
         updateRenderHold()
         // 一致の行と列はリサイズ前のもの（折り返しも変わる）なので、検索し直す。
         // 古い一致のまま描くと、狭めたグリッドの外の列を指してしまう。
-        if previous?.cols != grid.cols || previous?.rows != grid.rows {
+        if gridChanged {
             refreshSearchMatches()
         }
         markRenderPending()
-        if phase == .live, previous?.cols != grid.cols || previous?.rows != grid.rows {
-            sendViewSize()
-        }
     }
 
     /// live なら、現在のグリッドサイズで `resize` を送り直す（フォーカスを得たときなど）。

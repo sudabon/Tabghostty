@@ -151,6 +151,79 @@ import Testing
         #expect(!daemon.server.receivedTypes.contains("attach"))
     }
 
+    // Requirement: All sessions share the window's grid size — Scenario: Rapid grid changes converge to the latest size
+    @Test func rapidGridChangesUnderHeavyOutputConvergeToLatestSize() async throws {
+        let sids = ["a", "b", "c"]
+        let daemon = try MockDaemon(sessions: sids.map { MockDaemon.session($0) }) { sid, _ in
+            [MockDaemon.replay(sid, "ready", done: true)]
+        }
+        try await daemon.start()
+        defer { daemon.stop() }
+        let coordinator = makeCoordinator(port: daemon.server.port)
+        let finalGrid = TerminalController.GridSize(cols: 120, rows: 40, cellWidthPx: 16, cellHeightPx: 34)
+        let smallGrid = TerminalController.GridSize(cols: 60, rows: 20, cellWidthPx: 16, cellHeightPx: 34)
+        coordinator.viewGrid = finalGrid
+        await coordinator.start()
+        defer { Task { await coordinator.stop() } }
+
+        #expect(await waitUntil { Set(self.resizes(daemon)) == ["a:120x40", "b:120x40", "c:120x40"] })
+
+        // 全セッションに大量の出力を流し込んで actor を高負荷状態にする。
+        let line = Array("0123456789 the quick brown fox jumps over the lazy dog\r\n".utf8)
+        var chunk: [UInt8] = []
+        while chunk.count < 2 << 20 { chunk += line }
+        for sid in sids {
+            coordinator.controller(for: sid)?.enqueueOutput(chunk)
+        }
+
+        // 120×40 → 60×20 → 120×40 の往復と、複数回の連続更新（遅延なし・遅延あり）を重ねる。
+        coordinator.viewGrid = smallGrid
+        await Task.yield()
+        coordinator.viewGrid = finalGrid
+
+        let burst: [(Int, Int)] = [(60, 20), (80, 24), (50, 18), (110, 35), (60, 20), (120, 40)]
+        for (cols, rows) in burst {
+            coordinator.viewGrid = TerminalController.GridSize(cols: cols, rows: rows, cellWidthPx: 16, cellHeightPx: 34)
+        }
+
+        let sequence: [(Int, Int)] = [
+            (80, 24), (50, 18), (110, 35), (60, 20), (95, 28), (60, 20), (120, 40),
+        ]
+        for (cols, rows) in sequence {
+            for sid in sids {
+                coordinator.controller(for: sid)?.enqueueOutput(Array(chunk.prefix(256 * 1024)))
+            }
+            coordinator.viewGrid = TerminalController.GridSize(cols: cols, rows: rows, cellWidthPx: 16, cellHeightPx: 34)
+            try await Task.sleep(for: .milliseconds(2))
+        }
+
+        for sid in sids {
+            await coordinator.controller(for: sid)?.waitUntilIncomingIsWritten()
+        }
+
+        // 伝播が収束するのを待ち、その後も古いサイズで上書きされないことを確かめる。
+        #expect(await waitUntil {
+            for sid in sids {
+                guard let controller = await MainActor.run(body: { coordinator.controller(for: sid) }) else { return false }
+                if await controller.viewGrid != finalGrid { return false }
+                let size = await controller.withTerminal { ($0.cols, $0.rows) }
+                if size != (120, 40) { return false }
+                if self.resizes(daemon).last(where: { $0.hasPrefix("\(sid):") }) != "\(sid):120x40" { return false }
+            }
+            return true
+        })
+
+        try await Task.sleep(for: .milliseconds(100))
+        for sid in sids {
+            let controller = try #require(coordinator.controller(for: sid))
+            #expect(await controller.viewGrid == finalGrid)
+            let size = await controller.withTerminal { ($0.cols, $0.rows) }
+            #expect(size.0 == 120)
+            #expect(size.1 == 40)
+            #expect(resizes(daemon).last { $0.hasPrefix("\(sid):") } == "\(sid):120x40")
+        }
+    }
+
     // 再接続したら、一覧に残っているセッションだけを attach し直す（spec: terminal-session「Re-attach after reconnect」）。
     @Test func reconnectReattachesOnlySessionsStillListed() async throws {
         let daemon = try MockDaemon(sessions: [MockDaemon.session("s1"), MockDaemon.session("s2")]) { sid, _ in
