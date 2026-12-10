@@ -46,6 +46,11 @@ type PlanItem struct {
 	DroppedFlags     int
 	DroppedFlagNames []string
 	FlagsTooLong     bool
+	// Cols and Rows are the entry's recorded size, copied as they are: the
+	// caller checks the range when it creates the tab. Tabghostty:
+	// restore-tab-size design D3.
+	Cols int
+	Rows int
 }
 
 // Skip records an entry the daemon will not restore, with why.
@@ -149,6 +154,9 @@ func BuildPlan(snap Snapshot, cfg config.RestoreConfig, opts PlanOpts) Plan {
 				Agent:              entry.Agent,
 				Command:            resolution.Command,
 				NotificationsMuted: entry.NotificationsMuted,
+				// Tabghostty: restore-tab-size design D3.
+				Cols: entry.Cols,
+				Rows: entry.Rows,
 			}
 			// A recorded argv that passes today's trust rules, checked at the
 			// entry's directory, beats the resolved command, a configured
@@ -193,6 +201,9 @@ func BuildPlan(snap Snapshot, cfg config.RestoreConfig, opts PlanOpts) Plan {
 				Cwd:                entry.Cwd,
 				Memo:               entry.Memo,
 				NotificationsMuted: entry.NotificationsMuted,
+				// Tabghostty: restore-tab-size design D3.
+				Cols: entry.Cols,
+				Rows: entry.Rows,
 			})
 		default:
 			skip(entry, fmt.Sprintf("kind %q is not restored", entry.Kind))

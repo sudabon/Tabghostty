@@ -812,3 +812,57 @@ func TestRecorderStopWithoutFinal(t *testing.T) {
 		t.Fatalf("snapshot = %+v, want the final write without Final", snap.Sessions)
 	}
 }
+
+// Tabghostty: restore-tab-size — session-restore「Recording tab size」(design
+// D1).
+
+func TestRecorderEntriesCarryTheTabSize(t *testing.T) {
+	now := time.Date(2026, 8, 19, 9, 0, 0, 0, time.UTC)
+	observed := []Observed{
+		{Order: 0, Cwd: "/a", Agent: "claude", Cols: 176, Rows: 63},
+		{Order: 1, Cwd: "/b", Cols: 150, Rows: 50},
+	}
+
+	got := Entries(observed, nil, now)
+
+	if len(got) != 2 {
+		t.Fatalf("entries = %+v, want 2", got)
+	}
+	if got[0].Kind != KindAgent || got[0].Cols != 176 || got[0].Rows != 63 {
+		t.Fatalf("agent entry = %+v, want kind agent at 176x63", got[0])
+	}
+	if got[1].Kind != KindShell || got[1].Cols != 150 || got[1].Rows != 50 {
+		t.Fatalf("shell entry = %+v, want kind shell at 150x50", got[1])
+	}
+}
+
+func TestRecorderWritesWhenOnlyTheTabSizeChanges(t *testing.T) {
+	h := newRecorderHarness(t, []Observed{{Order: 0, Cwd: "/a", Agent: "claude", Cols: 176, Rows: 63}})
+	h.tick()
+
+	h.setObserved([]Observed{{Order: 0, Cwd: "/a", Agent: "claude", Cols: 150, Rows: 50}})
+	h.tick()
+
+	snap := h.load()
+	if len(snap.Sessions) != 1 || snap.Sessions[0].Cols != 150 || snap.Sessions[0].Rows != 50 {
+		t.Fatalf("snapshot = %+v, want the entry at 150x50", snap.Sessions)
+	}
+}
+
+func TestRecorderSkipsWriteWhenTheTabSizeIsUnchanged(t *testing.T) {
+	observed := []Observed{{Order: 0, Cwd: "/a", Agent: "claude", Cols: 176, Rows: 63}}
+	h := newRecorderHarness(t, observed)
+	h.tick()
+	before := h.modTime()
+
+	h.setObserved([]Observed{{Order: 0, Cwd: "/a", Agent: "claude", Cols: 176, Rows: 63}})
+	h.clock.Advance(time.Minute)
+	h.tick()
+
+	if got := h.modTime(); !got.Equal(before) {
+		t.Fatalf("snapshot was rewritten at %v (was %v) with the same size", got, before)
+	}
+	if snap := h.load(); len(snap.Sessions) != 1 || snap.Sessions[0].Cols != 176 || snap.Sessions[0].Rows != 63 {
+		t.Fatalf("snapshot = %+v, want the entry at 176x63", snap.Sessions)
+	}
+}

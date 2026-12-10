@@ -232,20 +232,21 @@ func (m *Manager) StateSnapshot(id string, lines int, buffer vtscreen.BufferKind
 }
 
 func (m *Manager) Create(cwd string) (*Session, error) {
-	return m.create(cwd, "", nil)
+	return m.create(cwd, "", nil, Size{})
 }
 
 // CreateWithMemo creates a session at cwd whose memo is already set when the
 // session list first announces it. memo must have passed ValidateMemo.
 // Tabghostty: add-automation-cli design D4 (POST /api/sessions with a memo).
 func (m *Manager) CreateWithMemo(cwd, memo string) (*Session, error) {
-	return m.create(cwd, memo, nil)
+	return m.create(cwd, memo, nil, Size{})
 }
 
 // create starts a session at cwd. preamble is recorded as the start of its
 // output (CreateOpts.Preamble); nil for none. Tabghostty: restore-scrollback
-// design D5.
-func (m *Manager) create(cwd, memo string, preamble []byte) (*Session, error) {
+// design D5. size is the size to create it at; the zero Size leaves Create's
+// default. Tabghostty: restore-tab-size design D3.
+func (m *Manager) create(cwd, memo string, preamble []byte, size Size) (*Session, error) {
 	cfg := m.cfg.Get()
 	if cwd == "" {
 		home, err := os.UserHomeDir()
@@ -290,6 +291,9 @@ func (m *Manager) create(cwd, memo string, preamble []byte) (*Session, error) {
 			}
 		},
 		Preamble: preamble,
+		// Tabghostty: restore-tab-size design D3.
+		Cols: size.Cols,
+		Rows: size.Rows,
 	})
 	if err != nil {
 		return nil, err

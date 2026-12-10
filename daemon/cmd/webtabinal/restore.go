@@ -19,8 +19,9 @@ import (
 type restoreSessions interface {
 	List() []session.Info
 	// CreateRestored's preamble is the tab's saved screen, or nil.
-	// Tabghostty: restore-scrollback.
-	CreateRestored(cwd, memo string, notificationsMuted bool, preamble []byte) (*session.Session, error)
+	// Tabghostty: restore-scrollback. Its size is the size to create the tab
+	// at, the zero Size for the default. Tabghostty: restore-tab-size.
+	CreateRestored(cwd, memo string, notificationsMuted bool, preamble []byte, size session.Size) (*session.Session, error)
 	SendWhenReady(s *session.Session, input string)
 	// ResumeRecord is the session's resume record, which the listing never
 	// carries. Tabghostty: add-precise-agent-resume.
@@ -42,6 +43,9 @@ func observedFrom(list []session.Info, records func(id string) (resume.Record, b
 			Agent:              info.Agent,
 			NotificationsMuted: info.NotificationsMuted,
 			Exited:             info.State == session.StateExited,
+			// Tabghostty: restore-tab-size design D2.
+			Cols: int(info.Cols),
+			Rows: int(info.Rows),
 		}
 		if records != nil {
 			if r, ok := records(info.ID); ok {
@@ -107,8 +111,12 @@ func runRestore(mgr restoreSessions, cfg config.RestoreConfig, path, screensDir 
 			preamble = savedScreen(screensDir, item.Order, logger)
 		}
 		// The mute is set before the resume command is typed, so an agent that
-		// asks for input straight away raises no banner on a muted tab.
-		s, err := mgr.CreateRestored(item.Cwd, item.Memo, item.NotificationsMuted, preamble)
+		// asks for input straight away raises no banner on a muted tab. The
+		// tab is created at its recorded size, so the resume command starts
+		// at the size the app will resize it to; a size that is missing or out
+		// of range gives the default. Tabghostty: restore-tab-size design D3.
+		size := session.RestoreSize(item.Cols, item.Rows)
+		s, err := mgr.CreateRestored(item.Cwd, item.Memo, item.NotificationsMuted, preamble, size)
 		if err != nil {
 			logf(logger, "restore: create session at %s: %v", item.Cwd, err)
 			continue

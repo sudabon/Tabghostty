@@ -31,6 +31,9 @@ type fakeManager struct {
 	// preambles are the saved screens fed into each created session, in the
 	// order of created. Tabghostty: restore-scrollback.
 	preambles [][]byte
+	// sizes are the sizes each created session was asked for, in the order
+	// of created. Tabghostty: restore-tab-size.
+	sizes []session.Size
 }
 
 type created struct {
@@ -41,12 +44,13 @@ type created struct {
 
 func (f *fakeManager) List() []session.Info { return f.live }
 
-func (f *fakeManager) CreateRestored(cwd, memo string, muted bool, preamble []byte) (*session.Session, error) {
+func (f *fakeManager) CreateRestored(cwd, memo string, muted bool, preamble []byte, size session.Size) (*session.Session, error) {
 	if err := f.failAt[cwd]; err != nil {
 		return nil, err
 	}
 	f.created = append(f.created, created{cwd: cwd, memo: memo, muted: muted})
 	f.preambles = append(f.preambles, preamble)
+	f.sizes = append(f.sizes, size)
 	// Mirror the real manager: a created session joins the live listing.
 	f.live = append(f.live, session.Info{
 		ID:                 fmt.Sprintf("s%d", len(f.live)),
@@ -1482,5 +1486,48 @@ func TestSaveScreensTrimsALargeScreen(t *testing.T) {
 	}
 	if !strings.HasSuffix(big.String(), strings.TrimPrefix(got, "\x1b[0m")) {
 		t.Fatal("file is not the end of the screen")
+	}
+}
+
+// Tabghostty: restore-tab-size — restored tabs are created at their recorded
+// size (design D2, D3; spec session-restore「Recording tab size」「Restoring at
+// the recorded size」).
+
+func TestObservedFromCarriesTheTabSize(t *testing.T) {
+	list := []session.Info{
+		{ID: "a", Order: 0, Cwd: "/a", Agent: "claude", State: session.StateRunning, Cols: 176, Rows: 63},
+		{ID: "b", Order: 1, Cwd: "/b", State: session.StateIdle, Cols: 150, Rows: 50},
+	}
+
+	got := observedFrom(list, nil)
+
+	if len(got) != 2 || got[0].Cols != 176 || got[0].Rows != 63 || got[1].Cols != 150 || got[1].Rows != 50 {
+		t.Fatalf("observed = %+v, want 176x63 and 150x50", got)
+	}
+}
+
+// The size decides only how big each tab is created: the order, and which tab
+// runs its command and which has it staged, stay as they were.
+func TestRunRestoreCreatesTabsAtTheRecordedSize(t *testing.T) {
+	dir := t.TempDir()
+	dirs := makeDirs(t, dir, "a", "b")
+	sized := restore.Entry{Order: 0, Cwd: dirs[0], Agent: "claude", Kind: restore.KindAgent, SeenAt: time.Now(), Cols: 176, Rows: 63}
+	unsized := restore.Entry{Order: 1, Cwd: dirs[1], Kind: restore.KindShell, SeenAt: time.Now()}
+	outOfRange := restore.Entry{Order: 2, Cwd: dirs[0], Agent: "claude", Kind: restore.KindAgent, SeenAt: time.Now(), Cols: 20000, Rows: 63}
+	path := writeSnapshot(t, dir, outOfRange, unsized, sized)
+	mgr := &fakeManager{}
+	logger, logs := testLogger()
+
+	if got := runRestore(mgr, restoreConfig(), path, "", logger); got != 3 {
+		t.Fatalf("restored = %d, want 3; log:\n%s", got, logs.String())
+	}
+	if want := []created{{cwd: dirs[0]}, {cwd: dirs[1]}, {cwd: dirs[0]}}; !sameCreated(mgr.created, want) {
+		t.Fatalf("created = %+v, want %+v", mgr.created, want)
+	}
+	if want := []session.Size{{Cols: 176, Rows: 63}, {}, {}}; !reflect.DeepEqual(mgr.sizes, want) {
+		t.Fatalf("sizes = %+v, want %+v", mgr.sizes, want)
+	}
+	if want := []string{"claude --continue\n", "claude --continue"}; !reflect.DeepEqual(mgr.sent, want) {
+		t.Fatalf("sent = %q, want %q", mgr.sent, want)
 	}
 }

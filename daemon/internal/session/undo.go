@@ -212,6 +212,9 @@ func (m *Manager) entryFor(s *Session, closedAt time.Time) closedEntry {
 		Memo:     info.Memo,
 		Muted:    info.NotificationsMuted,
 		ClosedAt: closedAt,
+		// Tabghostty: restore-tab-size design D3.
+		Cols: info.Cols,
+		Rows: info.Rows,
 	}
 	if snap, ok := m.AgentSnapshot(s.ID); ok {
 		e.Agent = snap.AgentID
@@ -324,14 +327,15 @@ func (m *Manager) ReopenClosed() (*Session, error) {
 
 // reopenEntry creates a new session for a recently closed entry: in its
 // directory (the home directory when that is gone), with its memo and mute,
-// at its position, and gives it the entry's command once the shell is ready.
+// at its size and its position, and gives it the entry's command once the
+// shell is ready. Tabghostty: restore-tab-size design D3 (the size).
 func (m *Manager) reopenEntry(e closedEntry) (*Session, error) {
 	cwd := e.Cwd
 	dirOK := cwd != "" && isDir(cwd)
 	if !dirOK {
 		cwd = ""
 	}
-	s, err := m.CreateRestored(cwd, e.Memo, e.Muted, nil)
+	s, err := m.CreateRestored(cwd, e.Memo, e.Muted, nil, RestoreSize(int(e.Cols), int(e.Rows)))
 	if err != nil {
 		return nil, err
 	}

@@ -988,3 +988,26 @@ func TestBuildPlanFlagsRoundTripThroughShell(t *testing.T) {
 		t.Fatalf("shell read %q, want %q", got, want)
 	}
 }
+
+// Tabghostty: restore-tab-size — session-restore「Restoring at the recorded
+// size」(design D3). The plan copies the size as recorded; the range is checked
+// when the tab is created.
+func TestBuildPlanCarriesTheTabSize(t *testing.T) {
+	agent := entry(0, "/a", "claude")
+	agent.Cols, agent.Rows = 176, 63
+	shell := shellEntry(1, "/b")
+	shell.Cols, shell.Rows = 150, 50
+	snap := Snapshot{Sessions: []Entry{agent, shell, shellEntry(2, "/c")}}
+
+	plan := BuildPlan(snap, restoreCfg(), planOpts())
+
+	want := [][2]int{{176, 63}, {150, 50}, {0, 0}}
+	if len(plan.Items) != len(want) {
+		t.Fatalf("items = %+v, want %d", plan.Items, len(want))
+	}
+	for i, w := range want {
+		if got := [2]int{plan.Items[i].Cols, plan.Items[i].Rows}; got != w {
+			t.Fatalf("item %d (%s) size = %v, want %v", i, plan.Items[i].Kind, got, w)
+		}
+	}
+}
