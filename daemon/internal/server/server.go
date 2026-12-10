@@ -95,6 +95,11 @@ func (s *Server) Run(ctx context.Context) error {
 		ReadHeaderTimeout: 10 * time.Second,
 		IdleTimeout:       120 * time.Second,
 	}
+	// Tabghostty: add-automation-cli design D7. Shutdown waits for open
+	// responses, so every event stream is ended when it starts.
+	if s.hub != nil {
+		httpServer.RegisterOnShutdown(s.hub.events.shutdown)
+	}
 	result := make(chan error, 1)
 	go func() {
 		result <- httpServer.ListenAndServe()
@@ -199,6 +204,11 @@ func (s *Server) routes(static http.Handler) {
 	s.mux.HandleFunc("GET /api/config", s.handleGetConfig)
 	s.mux.HandleFunc("PATCH /api/config", s.handlePatchConfig)
 	s.mux.HandleFunc("GET /api/capabilities", s.handleGetCapabilities) // Tabghostty: capabilities.go
+	// Tabghostty: add-automation-cli (events.go, automation.go).
+	s.mux.HandleFunc("GET /api/events", s.handleEvents)
+	s.mux.HandleFunc("POST /api/sessions/{id}/input", s.handleSessionInput)
+	s.mux.HandleFunc("GET /api/sessions/{id}/screen", s.handleSessionScreen)
+	s.mux.HandleFunc("POST /api/sessions/{id}/focus", s.handleFocusSession)
 	s.mux.HandleFunc("GET /api/ws", s.hub.HandleWS)
 	if static != nil {
 		s.mux.Handle("/", static)

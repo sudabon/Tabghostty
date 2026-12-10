@@ -38,6 +38,13 @@ var capabilityEntries = []capabilityEntry{
 	// by the build alone: a session whose terminal cannot be encoded falls back
 	// to the replay attach by attach.
 	{value: "snapshot:" + vtscreen.LibraryVersion(), enabled: snapshotEnabled},
+	// Tabghostty: add-automation-cli (automation-cli「Automation capability
+	// value」). Announced while automation.enabled is on.
+	{value: "automation", enabled: automationCapEnabled},
+}
+
+func automationCapEnabled(h *Hub) bool {
+	return h != nil && h.cfg != nil && h.cfg.Get().Automation.Enabled
 }
 
 func snapshotEnabled(*Hub) bool {

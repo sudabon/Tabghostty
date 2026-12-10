@@ -32,6 +32,12 @@ func TerminalSnapshotSupported() bool {
 	return LibraryVersion() != ""
 }
 
+// CaptureSupported reports whether this build's screen model can write its rows out (Capturer).
+// Tabghostty: add-automation-cli design D6.
+func CaptureSupported() bool {
+	return true
+}
+
 const (
 	// continuationMaxBytes bounds the unfinished escape sequence or UTF-8 character the terminal
 	// keeps for snapshots. It covers a Kitty graphics chunk and ordinary OSC 52 / OSC 8 strings;
@@ -93,6 +99,7 @@ func openGhostty(opts Options) (screen Screen, err error) {
 		name:            opts.Name,
 		failLogInterval: defaultFailLogInterval,
 		compressAfter:   opts.CompressAfter,
+		scrollbackLines: opts.ScrollbackLines,
 	}
 	if s.compressAfter <= 0 {
 		s.compressAfter = defaultCompressAfter
@@ -132,12 +139,121 @@ type ghosttyScreen struct {
 	compressedOnce     bool
 	compressDisabled   bool
 	compressions       int
+
+	// scrollbackLines is the scrollback the terminal keeps (Capturer).
+	// Tabghostty: add-automation-cli design D6.
+	scrollbackLines int
 }
 
 var (
 	_ TerminalEncoder        = (*ghosttyScreen)(nil)
 	_ TerminalMemoryReporter = (*ghosttyScreen)(nil)
+	_ Capturer               = (*ghosttyScreen)(nil)
 )
+
+// KeepsScrollback reports whether the terminal keeps scrollback (Capturer).
+func (s *ghosttyScreen) KeepsScrollback() bool {
+	return s.scrollbackLines > 0
+}
+
+// Capture writes the rows opts selects with libghostty's formatter (Capturer). The range is given
+// to the formatter as a selection in screen coordinates (scrollback included), so a style that
+// starts above the range does not leak into it (add-automation-cli design D6, tasks 1.2).
+// Capturing does not change the terminal.
+func (s *ghosttyScreen) Capture(opts CaptureOptions) (out Capture, err error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closed || !s.available {
+		return Capture{}, ErrUnavailable
+	}
+	defer func() {
+		if rec := recover(); rec != nil {
+			s.markUnavailableLocked("panic", rec)
+			out, err = Capture{}, ErrUnavailable
+		}
+	}()
+	format := opts.Format
+	if format == "" {
+		format = CaptureText
+	}
+	screen, err := s.term.ActiveScreen()
+	if err != nil {
+		return Capture{}, err
+	}
+	total, err := s.term.TotalRows()
+	if err != nil {
+		return Capture{}, err
+	}
+	alternate := screen == libghostty.ScreenAlternate
+	out = Capture{Cols: s.cols, Rows: s.rows, Alternate: alternate}
+	if total == 0 {
+		return out, nil
+	}
+	visible := uint(s.rows)
+	if visible > total {
+		visible = total
+	}
+	lo, hi := total-visible, total-1
+	if !alternate && (opts.Scrollback || opts.Lines > 0) {
+		lo = 0
+	}
+	if opts.Lines > 0 {
+		// The last row with text: the formatter leaves out blank rows at the
+		// end, and a row of styled blanks is dropped here.
+		plain, err := s.formatRowsLocked(lo, hi, libghostty.FormatterFormatPlain, true)
+		if err != nil {
+			return Capture{}, err
+		}
+		rows := finishCaptureRows(splitCaptureRows(plain, CaptureText), 0, CaptureText, true)
+		if len(rows) == 0 {
+			return out, nil
+		}
+		last := lo + uint(len(rows)) - 1
+		start := lo
+		if n := uint(opts.Lines); last+1-lo > n {
+			start = last + 1 - n
+		}
+		lo, hi = start, last
+	}
+	emit := libghostty.FormatterFormatPlain
+	if format == CaptureVT {
+		emit = libghostty.FormatterFormatVT
+	}
+	text, err := s.formatRowsLocked(lo, hi, emit, false)
+	if err != nil {
+		return Capture{}, err
+	}
+	rows := finishCaptureRows(splitCaptureRows(text, format), int(hi-lo+1), format, opts.Trim)
+	out.Text = strings.Join(rows, "\n")
+	return out, nil
+}
+
+// formatRowsLocked formats screen rows lo through hi (screen coordinates, scrollback included).
+func (s *ghosttyScreen) formatRowsLocked(lo, hi uint, emit libghostty.FormatterFormat, trim bool) (string, error) {
+	cols, err := s.term.Cols()
+	if err != nil {
+		return "", err
+	}
+	start, err := s.term.GridRef(libghostty.Point{Tag: libghostty.PointTagScreen, X: 0, Y: uint32(lo)})
+	if err != nil {
+		return "", err
+	}
+	end, err := s.term.GridRef(libghostty.Point{Tag: libghostty.PointTagScreen, X: cols - 1, Y: uint32(hi)})
+	if err != nil {
+		return "", err
+	}
+	f, err := libghostty.NewFormatter(s.term,
+		libghostty.WithFormatterFormat(emit),
+		libghostty.WithFormatterTrim(trim),
+		libghostty.WithFormatterExtras(libghostty.FormatterExtrasNone),
+		libghostty.WithFormatterSelection(&libghostty.Selection{Start: *start, End: *end}),
+	)
+	if err != nil {
+		return "", err
+	}
+	defer f.Close()
+	return f.FormatString()
+}
 
 func (s *ghosttyScreen) Feed(data []byte) (err error) {
 	s.mu.Lock()

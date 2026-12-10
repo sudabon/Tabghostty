@@ -176,6 +176,9 @@ public enum ServerFrame: Equatable, Sendable {
     case error(sid: String?, code: String?, message: String)
     /// `kind` は `agent_done` などの種類（無ければ nil）。通知の文面を作るときだけ使う（add-program-status）。
     case notify(sid: String, title: String, body: String, kind: String? = nil)
+    /// デーモンが、そのセッションを選ぶよう求めた（`tabghostty-daemon focus` など。
+    /// spec: daemon-connection「Activate frame」、add-automation-cli design D9）。
+    case activate(sid: String)
     /// クライアントが知らない種類。無視する。
     case unknown(type: String)
 
@@ -239,6 +242,10 @@ public enum ServerFrame: Equatable, Sendable {
         let message: String?
     }
 
+    private struct ActivateBody: Decodable {
+        let sid: String
+    }
+
     private struct NotifyBody: Decodable {
         let sid: String
         let title: String?
@@ -273,6 +280,9 @@ public enum ServerFrame: Equatable, Sendable {
             case "notify":
                 let body = try decoder.decode(NotifyBody.self, from: data)
                 return .notify(sid: body.sid, title: body.title ?? "", body: body.body ?? "", kind: body.kind)
+            case "activate":
+                // `sid` が無い・文字列でないものは、形の合わないフレームとして下の catch で無視する。
+                return .activate(sid: try decoder.decode(ActivateBody.self, from: data).sid)
             default:
                 return .unknown(type: envelope.t)
             }

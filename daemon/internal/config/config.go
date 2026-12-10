@@ -84,6 +84,16 @@ type RestoreConfig struct {
 	TrustDisabled []string `json:"trust_disabled"`
 }
 
+// AutomationConfig controls the automation APIs behind tabghostty-daemon's
+// new, send, capture, wait, events, and focus (automation-cli「Automation
+// setting」). Enabled defaults to true, and a config file without the key gets
+// true because the file is unmarshalled over Defaults(). It is the user's way
+// to refuse these APIs, not protection against a program that can read this
+// file. Tabghostty: add-automation-cli design D10.
+type AutomationConfig struct {
+	Enabled bool `json:"enabled"`
+}
+
 // TrustRule is one user resume trust rule: the words a recorded resume
 // command must match one for one, where a word may be one of the placeholders
 // <uuid>, <path>, or <id>, and optionally the directory the command must
@@ -197,6 +207,7 @@ type Config struct {
 	CloseTabOnCleanExit bool               `json:"close_tab_on_clean_exit"`
 	ShiftEnterNewline   bool               `json:"shift_enter_newline"`
 	KeyBindings         KeyBindingsConfig  `json:"key_bindings"`
+	Automation          AutomationConfig   `json:"automation"` // Tabghostty: add-automation-cli
 	AuthToken           string             `json:"auth_token"`
 }
 
@@ -251,6 +262,7 @@ func Defaults() Config {
 			ToggleSidebar: "j",
 			Attention:     defaultAttentionKey,
 		},
+		Automation: AutomationConfig{Enabled: true},
 	}
 }
 
@@ -372,6 +384,8 @@ func (s *Store) applyDefaults() {
 	if s.cfg.Restore.TrustDisabled == nil {
 		s.cfg.Restore.TrustDisabled = []string{}
 	}
+	// automation.enabled needs no fill-in either: a missing key stays at the
+	// default true and an explicit false survives (add-automation-cli D10).
 	// restore.enabled, restore.shell_tabs and restore.max_age_hours need no
 	// fill-in. Unmarshalling over Defaults() leaves a missing key at its
 	// default, so an absent key lands on true / true / 72 while an explicit

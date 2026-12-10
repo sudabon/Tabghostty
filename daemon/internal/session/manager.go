@@ -185,6 +185,17 @@ func (m *Manager) StateSnapshot(id string, lines int, buffer vtscreen.BufferKind
 }
 
 func (m *Manager) Create(cwd string) (*Session, error) {
+	return m.create(cwd, "")
+}
+
+// CreateWithMemo creates a session at cwd whose memo is already set when the
+// session list first announces it. memo must have passed ValidateMemo.
+// Tabghostty: add-automation-cli design D4 (POST /api/sessions with a memo).
+func (m *Manager) CreateWithMemo(cwd, memo string) (*Session, error) {
+	return m.create(cwd, memo)
+}
+
+func (m *Manager) create(cwd, memo string) (*Session, error) {
 	cfg := m.cfg.Get()
 	if cwd == "" {
 		home, err := os.UserHomeDir()
@@ -231,6 +242,13 @@ func (m *Manager) Create(cwd string) (*Session, error) {
 	})
 	if err != nil {
 		return nil, err
+	}
+
+	if memo != "" {
+		// Tabghostty: add-automation-cli. Before the session is listed.
+		if err := s.SetMemo(memo); err != nil && m.logger != nil {
+			m.logger.Printf("session %s memo: %v", s.ID, err)
+		}
 	}
 
 	m.openDetector(s)

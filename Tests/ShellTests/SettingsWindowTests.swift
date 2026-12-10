@@ -31,6 +31,19 @@ private func click(_ button: NSButton) {
     button.performClick(nil)
 }
 
+/// view の中のラベルとボタンの文字列（上から順）。
+@MainActor
+private func allTexts(in view: NSView) -> [String] {
+    var out: [String] = []
+    func walk(_ view: NSView) {
+        if let field = view as? NSTextField, !field.stringValue.isEmpty { out.append(field.stringValue) }
+        if let button = view as? NSButton, !button.title.isEmpty { out.append(button.title) }
+        view.subviews.forEach(walk)
+    }
+    walk(view)
+    return out
+}
+
 /// spec: settings-window「Settings window layout」「Appearance category」「General category」（tasks 4.1 / 4.2）。
 @MainActor
 @Suite(.serialized) struct SettingsWindowTests {
@@ -177,6 +190,70 @@ private func click(_ button: NSButton) {
         #expect(pane.restoreShellTabsCheckbox.isEnabled)
         #expect(pane.restoreShellTabsCheckbox.state == .on)
         #expect(pane.restoreShellTabsHint.isHidden)
+    }
+
+    // add-automation-cli tasks 9.3 — spec: settings-window「Automation permission in the General category」。
+    // Scenario: Turn off automation — 外すと automation.enabled: false だけを送る。説明は「何を拒否するか」と、防御ではないことを言う。
+    @Test func automationToggleSendsOnlyAutomationEnabled() async throws {
+        let harness = SettingsHarness(ClientSettings(general: GeneralSettings(automationEnabled: true)))
+        let pane = harness.window.generalPane
+        #expect(pane.automationCheckbox.title == "外部のプログラムからのタブの操作を許可する")
+        #expect(pane.automationCheckbox.state == .on)
+        #expect(pane.automationCheckbox.isEnabled)
+        #expect(pane.automationHint.isHidden)
+        let texts = allTexts(in: pane.view)
+        #expect(texts.contains { $0.contains("new・send・capture・wait・events・focus を拒否") && $0.contains("ls はそのまま") && $0.contains("設定ファイルを読めるプログラムは、この設定を戻せます") })
+        #expect(texts.firstIndex(of: "外部のプログラム") ?? 0 > texts.firstIndex(of: "セッションの復元") ?? Int.max)
+
+        click(pane.automationCheckbox)
+        #expect(await waitUntil { harness.api.patches == [ConfigPatch(automation: .init(enabled: false))] })
+        #expect(pane.automationCheckbox.state == .off)
+        #expect(harness.config.settings.general.automationEnabled == false)
+    }
+
+    // Scenario: Turn it back on — オフの間は接続の caps に automation が無いが、設定の値で選べ、true を送れる。
+    @Test func automationCanBeTurnedBackOnWithoutTheCapability() async throws {
+        let harness = SettingsHarness(ClientSettings(general: GeneralSettings(automationEnabled: false)))
+        let pane = harness.window.generalPane
+        #expect(pane.automationCheckbox.state == .off)
+        #expect(pane.automationCheckbox.isEnabled)
+        await pane.setAutomationEnabled(true)
+        #expect(harness.api.patches == [ConfigPatch(automation: .init(enabled: true))])
+        #expect(pane.automationCheckbox.state == .on)
+    }
+
+    // Scenario: Older daemon — automation.enabled を返さないデーモンでは押せず、更新を促し、押しても何も送らない。
+    @Test func automationToggleIsDisabledAndSendsNothingWithAnOlderDaemon() async throws {
+        let harness = SettingsHarness(ClientSettings(general: GeneralSettings(automationEnabled: nil)))
+        let pane = harness.window.generalPane
+        #expect(!pane.automationCheckbox.isEnabled)
+        #expect(pane.automationCheckbox.state == .off)
+        #expect(!pane.automationHint.isHidden)
+        #expect(pane.automationHint.stringValue.contains("デーモンを更新"))
+
+        click(pane.automationCheckbox)
+        await pane.setAutomationEnabled(true)
+        await Task.yield()
+        #expect(harness.api.patches.isEmpty)
+        #expect(pane.automationCheckbox.state == .off)
+
+        harness.api.server.general.automationEnabled = true
+        await harness.config.reload()
+        #expect(pane.automationCheckbox.isEnabled)
+        #expect(pane.automationCheckbox.state == .on)
+        #expect(pane.automationHint.isHidden)
+    }
+
+    // 保存に失敗したら元に戻し、エラーを出す。
+    @Test func automationToggleRollsBackOnFailure() async throws {
+        let harness = SettingsHarness(ClientSettings(general: GeneralSettings(automationEnabled: true)))
+        let pane = harness.window.generalPane
+        harness.api.failure = "保存に失敗しました"
+        await pane.setAutomationEnabled(false)
+        #expect(pane.automationCheckbox.state == .on)
+        #expect(harness.config.settings.general.automationEnabled == true)
+        #expect(pane.automationError.stringValue == "保存に失敗しました")
+        #expect(!pane.automationError.isHidden)
     }
 
     // ブラウザ版で変えた設定は、読み直したら画面にも出る。

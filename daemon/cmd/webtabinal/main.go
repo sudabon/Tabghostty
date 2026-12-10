@@ -4,11 +4,13 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"os/signal"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"syscall"
 
 	"github.com/sudabon/webtabinal/internal/config"
@@ -69,6 +71,11 @@ func main() {
 		os.Exit(runResumeReport(os.Stdin, os.Stderr, cfg, nil, os.Args[2:], os.Getenv))
 	case "hooks":
 		os.Exit(runHooksPrint(os.Stdout, os.Stderr, os.Args[2:], resolvedExecutable()))
+	// Tabghostty: add-automation-cli (automation.go and one file per subcommand).
+	case "ls", "new", "send", "capture", "wait", "events", "focus":
+		os.Exit(runAutomation(os.Args[1], os.Args[2:]))
+	case "skill":
+		os.Exit(runSkill(os.Stdout, os.Stderr, os.Args[2:], resolvedExecutable(), os.UserHomeDir))
 	case "install":
 		bin := resolvedExecutable()
 		if bin == "" {
@@ -201,11 +208,23 @@ func stopRestoreAndSessions(recorder interface{ Stop() }, mgr interface{ Close()
 }
 
 func usage() {
-	fmt.Fprintf(os.Stderr, "usage: %s <serve|install|uninstall|status|open|state|notify|resume-report|hooks>\n", paths.CLIName)
-	fmt.Fprintf(os.Stderr, "       %s state snapshot <session-id> [--lines N] [--buffer active|primary|alternate] [--json]\n", paths.CLIName)
-	fmt.Fprintf(os.Stderr, "       %s\n", notifyUsage())
-	fmt.Fprintf(os.Stderr, "       %s\n", resumeReportUsage())
-	fmt.Fprintf(os.Stderr, "       %s\n", hooksUsage())
+	writeUsage(os.Stderr)
+}
+
+func writeUsage(w io.Writer) {
+	fmt.Fprintf(w, "usage: %s <serve|install|uninstall|status|open|state|notify|resume-report|hooks|ls|new|send|capture|wait|events|focus|skill>\n", paths.CLIName)
+	fmt.Fprintf(w, "       %s state snapshot <session-id> [--lines N] [--buffer active|primary|alternate] [--json]\n", paths.CLIName)
+	fmt.Fprintf(w, "       %s\n", notifyUsage())
+	fmt.Fprintf(w, "       %s\n", resumeReportUsage())
+	fmt.Fprintf(w, "       %s\n", hooksUsage())
+	fmt.Fprintf(w, "       %s\n", skillUsage())
+	// Tabghostty: add-automation-cli.
+	fmt.Fprintf(w, "\nautomation (TARGET: self, a session ID or a prefix of 4+ characters, a memo, or a position from 1):\n")
+	for _, name := range automationCommands {
+		fmt.Fprintf(w, "  %s\n", strings.TrimPrefix(automationUsage(name), "usage: "))
+	}
+	fmt.Fprintf(w, "exit codes: 0 success, 1 failure or timeout, 2 usage error, 3 no such tab or ambiguous, 4 daemon not reachable;\n")
+	fmt.Fprintf(w, "            new --wait and wait --until command-exit exit with the command's code\n")
 }
 
 // resolvedExecutable is this binary's real path, used wherever a pasted or
