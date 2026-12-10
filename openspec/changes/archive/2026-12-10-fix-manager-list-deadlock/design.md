@@ -12,6 +12,7 @@
 - `SessionInfo` も `enrich` を呼ぶが、`m.mu` を持たずに呼ぶので問題ない。
 - `List` の呼び出し元: `GET /api/sessions`、`PUT /api/sessions/order` の応答、WebSocket の初期同期と `broadcastSessions`（`onChange`。`Create`・`Delete`・`Restart`・`Reorder`・`PatchSession`・`handleExit` のあと、`m.mu` を放してから呼ばれる）、`restore` の `Recorder`（5 秒ごと）、`runRestore`。
 - 調べた範囲（`internal/session` の `Manager` のメソッドを、`m.mu` を取るものへの呼び出しで推移的にたどった）では、`m.mu` を持ったまま `m.mu` を取り直すのは `List` だけだった。`server.Hub` は自分の `h.mu` を持ったまま `Manager` を呼ばない。
+- 修正の後の確認（tasks 1.5）: `m.mu` を持つすべての区間（`manager.go`・`detect.go`・`undo.go`・`resume.go`・`resume_flags.go`）をたどり直した。区間の中で呼ぶのは、`*Locked` の補助（`reindexLocked`・`removeFromOrderLocked`・`moveToLocked`・`forgetClosedLocked`。取るのは `s.mu` だけ）、`closedList` のメソッド、`hiddenSession.stopTimer`（`time.Timer.Stop` はコールバックの終わりを待たない）、`s.mu` だけを取る `Session.Info` に限られ、`m.mu` を（直接にも呼び出しの先でも）取り直す箇所は **0 件** だった。`Session` から `Manager` へのコールバック（`onOutput`・`onEvent`・`onExit`）は `s.mu` を持たずに呼ばれるので、`m.mu` → `s.mu` の順を逆にする箇所も無い。
 
 ## Goals / Non-Goals
 

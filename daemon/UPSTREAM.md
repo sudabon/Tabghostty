@@ -74,6 +74,8 @@ git -C ../webtabinal archive <commit> go.mod go.sum LICENSE cmd internal tests/f
 | `internal/session/resume_flags.go`、`resume_flags_test.go`、`resume_flags_darwin_test.go` | `resume-keep-flags` design D1・D4: Claude Code のフックの報告が信頼ルールに通った後に、フォアグラウンドのプロセスの引数を 1 回だけ読む（`ForegroundPID` → シェルなら読まない → `ProcessArgv`）。差し替えられる読み取り（`Manager.SetForegroundArgvReader`）、print の実行の拒否、記録するフラグとログの理由（フラグの名前だけ）。偽の読み取りでのテストと、darwin の本物の `bash`（`claude` という名前のシンボリックリンク）でのテスト |
 | `internal/server/resume_flags_test.go` | `resume-keep-flags`: `PUT /api/sessions/{id}/resume` でのフラグの記録、print の実行の 422、報告の `argv` に混ぜたフラグの 422、`PATCH /api/config` の `restore.keep_flags` の反映と 400、合成した `KERN_PROCARGS2`（環境変数を含む）を通して一覧・応答・ログにフラグの値も環境変数も出ないことのテスト |
 | `internal/restore/screens.go`、`screens_test.go` | `restore-scrollback`（`openspec/changes/restore-scrollback` design D3・D4・D6）: 停止時に保存するタブの画面（`restore-screens/<order>.vt`）。`MaxScreenBytes`（2 MiB）、`TrimScreen`（古い側を行の単位で切り、1 行で収まらなければ CSI と UTF-8 の文字の途中を避けて切る。先頭に `ESC[0m`）、`RemoveScreens`、`PrepareScreens`（0700）、`WriteScreen`（0600、`CreateTemp` → `Rename`、空の画面は書かない）、`LoadScreen`（中身と更新時刻）、`Separator`（薄い色の「── MM/DD HH:MM のセッションから復元 ──」）とそのテスト |
+| `internal/session/manager_list_test.go` | `fix-manager-list-deadlock`（`openspec/changes/fix-manager-list-deadlock` design D3）: `List` を `m.mu` の読み取りロックの中で止め（セッションの `s.mu` を持つ）、書き込みロックを待つゴルーチン（`SetHooks`、タブを閉じる `remove`）が `TryRLock` で見えてから進めても、`List` と書き込み側の両方が終わることの決定的なテスト。並べ替えと重なった一覧が、各タブちょうど 1 回、`Order` が 0 から順、古い順か新しい順のどちらかであることのテスト |
+| `internal/server/list_stall_test.go` | `fix-manager-list-deadlock` design D3: 報告された再現の形。`/bin/sh` の 4 つのタブ（1 つは `exit 0`）を猶予 0 で `DELETE /api/sessions/{id}` で続けて閉じながら、別のゴルーチンで `GET /api/sessions` と `broadcastSessions` を繰り返し、すべてが 5 秒以内に答え、最後の一覧が残ったタブだけであることを確かめる。止まった `Manager` で `Close` が終わらなくてもテストが固まらないよう、後片付けにも期限を付ける |
 
 ### 変更したファイル
 
@@ -145,6 +147,7 @@ git -C ../webtabinal archive <commit> go.mod go.sum LICENSE cmd internal tests/f
 | `internal/config/config.go`、`config_test.go` | `restore-scrollback` design D7: `restore.scrollback`（既定 `false`。補わない。真偽値でない `PATCH` は拒否）とそのテスト（古い設定、明示した `true`、一部だけの `PATCH` でほかの `restore.*` が残る） |
 | `internal/paths/paths.go` | `restore-scrollback` design D4: `RestoreScreensDir`（`<support>/restore-screens`） |
 | `cmd/webtabinal/`（`main.go`、`restore.go`、`restore_test.go`、`restore_live_test.go`、`undo_close_restore_test.go`） | `restore-scrollback` design D1・D4・D6: `observedFrom` が `ID` を埋める。`runRestore` に `screensDir`（`restore.scrollback` が真なら項目の `order` の画面を `TrimScreen` して区切りの行を付けて `CreateRestored` に渡し、どの道でも最後に `restore-screens` を消す）。停止時の `saveScreens`（前のファイルを消す、`enabled`・`scrollback`・`shell_tabs`・書き出せないビルドの条件、`ScreenSaveTimeout` 3 秒、セッション ID で選ぶ）を `RecorderOpts.Final` につなぐ（`defer` の順序は変えない）。そのテスト（`restore_live_test.go` の画面の持ち越しのテストは書き出せるビルドだけで動き、それ以外は skip） |
+| `internal/session/manager.go` | `fix-manager-list-deadlock` design D1: `List` が `m.mu` の読み取りロックを持ったまま `enrich`（`AgentSnapshot` → `currentEngine` の `RLock`）を呼ばないようにした。並びとセッションの情報（`s.Info()`）は 1 回のロックの中で集め、エージェントの状態はロックを放してから足す。**取り込み元にも同じ形がある**（書き込みロックを待つゴルーチンがいると 2 回目の `RLock` が待たされ、`List` と書き込み側が互いを待ち続ける） |
 
 ## 取り込み元から引き継いだ既知の問題
 
