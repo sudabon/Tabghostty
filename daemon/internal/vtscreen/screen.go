@@ -41,3 +41,20 @@ type Screen interface {
 // Factory constructs a screen from a PTY's initial geometry.
 // A returned error must not prevent session creation; callers treat the model as unavailable.
 type Factory func(cols, rows int) (Screen, error)
+
+// FinalExporter is implemented by a screen model that can write its screen and scrollback out as
+// VT text when the daemon stops, so the restored tab can show them at the next start. Only the
+// ghostty build's model implements it; check FinalExportSupported for the build as a whole.
+// Tabghostty: restore-scrollback design D2 (spec session-restore「Saving tab screens at
+// shutdown」).
+type FinalExporter interface {
+	// ExportFinalVT returns the primary screen's scrollback and rows, oldest first, as text with
+	// the SGR sequences of its colors and styles and CRLF line breaks; lines the terminal wrapped
+	// are joined. No other terminal state (modes, cursor, palette, title, working directory) is
+	// written. When the alternate screen is active it is left first, so the output is what the
+	// tab showed before the full-screen program started; if the primary screen cannot be reached,
+	// it returns ErrUnavailable. Exporting changes the terminal, so the model is unusable
+	// afterwards: every later call returns ErrUnavailable or an unavailable snapshot. A closed or
+	// unavailable model returns ErrUnavailable.
+	ExportFinalVT() ([]byte, error)
+}

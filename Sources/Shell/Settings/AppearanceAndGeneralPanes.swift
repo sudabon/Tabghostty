@@ -60,7 +60,8 @@ final class AppearancePaneController: SettingsPaneController {
 }
 
 /// 「一般」（spec: settings-window「General category」「Shell tab restore option in the General category」
-/// 「Automation permission in the General category」）。起動シェル、セッションの復元、外部のプログラムからの操作。
+/// 「Scrollback restore option in the General category」「Automation permission in the General category」）。
+/// 起動シェル、セッションの復元、外部のプログラムからの操作。
 @MainActor
 final class GeneralPaneController: SettingsPaneController, NSTextFieldDelegate {
     let shellField = NSTextField()
@@ -69,6 +70,10 @@ final class GeneralPaneController: SettingsPaneController, NSTextFieldDelegate {
     private(set) var restoreShellTabsCheckbox: NSButton!
     /// 古いデーモンにつないでいる間だけ出すヒント。
     private(set) var restoreShellTabsHint: NSTextField!
+    /// 「画面とスクロールバックも復元する」（`restore.scrollback`。restore-scrollback design D7）。
+    private(set) var restoreScrollbackCheckbox: NSButton!
+    /// 古いデーモンにつないでいる間だけ出すヒント。
+    private(set) var restoreScrollbackHint: NSTextField!
     /// 「外部のプログラムからのタブの操作を許可する」（`automation.enabled`。add-automation-cli design D12）。
     private(set) var automationCheckbox: NSButton!
     /// 古いデーモンにつないでいる間だけ出すヒント。
@@ -81,6 +86,7 @@ final class GeneralPaneController: SettingsPaneController, NSTextFieldDelegate {
     private var pendingShellText: String?
     private var restoreInFlight = false
     private var restoreShellTabsInFlight = false
+    private var restoreScrollbackInFlight = false
     private var automationInFlight = false
 
     init(config: ConfigStore, editor: ConfigEditor) {
@@ -120,6 +126,18 @@ final class GeneralPaneController: SettingsPaneController, NSTextFieldDelegate {
         addFullWidth(shellTabsRow)
         restoreShellTabsHint = makeHint("デーモンを更新すると使えます")
         addFullWidth(restoreShellTabsHint)
+        // 端末の中身が平文でディスクに残ることを、選ぶ場所で説明する（restore-scrollback design D7、A14）。
+        let (scrollbackCheckbox, scrollbackRow) = makeCheckbox(
+            "画面とスクロールバックも復元する",
+            hint: "オンにすると、デーモンの停止時に各タブの画面とスクロールバック（1 タブ 2 MiB まで）を"
+                + " ~/Library/Application Support/Tabghostty/restore-screens に平文で保存し、"
+                + "次の起動で区切りの行の上に表示します。保存したファイルは次の起動の後に削除します",
+            action: #selector(toggleRestoreScrollback(_:))
+        )
+        restoreScrollbackCheckbox = scrollbackCheckbox
+        addFullWidth(scrollbackRow)
+        restoreScrollbackHint = makeHint("デーモンを更新すると使えます")
+        addFullWidth(restoreScrollbackHint)
         addFullWidth(restoreError)
         addFullWidth(makeHint(
             "デーモンの停止時に開いていたタブを、次回の起動でカレントディレクトリ・メモ・通知のミュートごと開き直します。"
@@ -139,7 +157,7 @@ final class GeneralPaneController: SettingsPaneController, NSTextFieldDelegate {
         automationHint = makeHint("この機能を使うにはデーモンを更新してください")
         addFullWidth(automationHint)
         addFullWidth(automationError)
-        observe([.shell, .restoreEnabled, .restoreShellTabs, .automationEnabled])
+        observe([.shell, .restoreEnabled, .restoreShellTabs, .restoreScrollback, .automationEnabled])
     }
 
     override func refresh(from settings: ClientSettings) {
@@ -151,6 +169,11 @@ final class GeneralPaneController: SettingsPaneController, NSTextFieldDelegate {
         restoreShellTabsCheckbox.state = shellTabs == true ? .on : .off
         restoreShellTabsCheckbox.isEnabled = settings.general.restoreEnabled && shellTabs != nil
         restoreShellTabsHint.isHidden = shellTabs != nil
+        // nil は restore.scrollback を知らない古いデーモン。restore.shell_tabs と同じく選べなくする。
+        let scrollback = settings.general.restoreScrollback
+        restoreScrollbackCheckbox.state = scrollback == true ? .on : .off
+        restoreScrollbackCheckbox.isEnabled = settings.general.restoreEnabled && scrollback != nil
+        restoreScrollbackHint.isHidden = scrollback != nil
         // nil は automation.enabled を知らない古いデーモン（caps の automation では決めない。無効の間は caps に無いため）。
         let automation = settings.general.automationEnabled
         automationCheckbox.state = automation == true ? .on : .off
@@ -237,6 +260,28 @@ final class GeneralPaneController: SettingsPaneController, NSTextFieldDelegate {
         setError(restoreError, nil)
         do {
             try await editor.apply(ConfigPatch(restore: .init(shellTabs: enabled)))
+        } catch {
+            setError(restoreError, ConfigEditor.message(for: error))
+        }
+    }
+
+    @objc private func toggleRestoreScrollback(_ sender: NSButton) {
+        let enabled = sender.state == .on
+        Task { await setRestoreScrollback(enabled) }
+    }
+
+    /// 「画面とスクロールバックも復元する」を保存する。保存中と、古いデーモンにつないでいる間は、表示を戻すだけで何も送らない。
+    /// 失敗したら元に戻してエラーを出す（`ConfigEditor` が戻す）。restore-scrollback design D7。
+    func setRestoreScrollback(_ enabled: Bool) async {
+        guard !restoreScrollbackInFlight, config.settings.general.restoreScrollback != nil else {
+            refresh(from: config.settings)
+            return
+        }
+        restoreScrollbackInFlight = true
+        defer { restoreScrollbackInFlight = false }
+        setError(restoreError, nil)
+        do {
+            try await editor.apply(ConfigPatch(restore: .init(scrollback: enabled)))
         } catch {
             setError(restoreError, ConfigEditor.message(for: error))
         }

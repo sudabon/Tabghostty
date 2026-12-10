@@ -223,17 +223,20 @@ func (m *Manager) StateSnapshot(id string, lines int, buffer vtscreen.BufferKind
 }
 
 func (m *Manager) Create(cwd string) (*Session, error) {
-	return m.create(cwd, "")
+	return m.create(cwd, "", nil)
 }
 
 // CreateWithMemo creates a session at cwd whose memo is already set when the
 // session list first announces it. memo must have passed ValidateMemo.
 // Tabghostty: add-automation-cli design D4 (POST /api/sessions with a memo).
 func (m *Manager) CreateWithMemo(cwd, memo string) (*Session, error) {
-	return m.create(cwd, memo)
+	return m.create(cwd, memo, nil)
 }
 
-func (m *Manager) create(cwd, memo string) (*Session, error) {
+// create starts a session at cwd. preamble is recorded as the start of its
+// output (CreateOpts.Preamble); nil for none. Tabghostty: restore-scrollback
+// design D5.
+func (m *Manager) create(cwd, memo string, preamble []byte) (*Session, error) {
 	cfg := m.cfg.Get()
 	if cwd == "" {
 		home, err := os.UserHomeDir()
@@ -277,6 +280,7 @@ func (m *Manager) create(cwd, memo string) (*Session, error) {
 				onOutput(sess, data)
 			}
 		},
+		Preamble: preamble,
 	})
 	if err != nil {
 		return nil, err
@@ -301,6 +305,18 @@ func (m *Manager) create(cwd, memo string) (*Session, error) {
 		onChange()
 	}
 	return s, nil
+}
+
+// ExportFinalScreen writes the session's screen and scrollback out for restore
+// (Session.ExportFinalScreen). It leaves the session's screen model unusable,
+// so the daemon calls it only while stopping. Tabghostty: restore-scrollback
+// design D2.
+func (m *Manager) ExportFinalScreen(id string) ([]byte, error) {
+	s, ok := m.Get(id)
+	if !ok {
+		return nil, ErrNotFound
+	}
+	return s.ExportFinalScreen()
 }
 
 func (m *Manager) Duplicate(id string) (*Session, error) {

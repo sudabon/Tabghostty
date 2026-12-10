@@ -331,7 +331,7 @@ func (m *Manager) reopenEntry(e closedEntry) (*Session, error) {
 	if !dirOK {
 		cwd = ""
 	}
-	s, err := m.CreateRestored(cwd, e.Memo, e.Muted)
+	s, err := m.CreateRestored(cwd, e.Memo, e.Muted, nil)
 	if err != nil {
 		return nil, err
 	}

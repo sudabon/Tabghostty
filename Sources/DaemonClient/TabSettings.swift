@@ -149,7 +149,7 @@ public struct StateSettings: Equatable, Sendable {
     }
 }
 
-/// 設定画面の「一般」カテゴリの設定（`shell`、`restore.enabled`、`restore.shell_tabs`、`automation.enabled`）。
+/// 設定画面の「一般」カテゴリの設定（`shell`、`restore.enabled`、`restore.shell_tabs`、`restore.scrollback`、`automation.enabled`）。
 public struct GeneralSettings: Equatable, Sendable {
     public static let defaultShell = "/bin/zsh"
 
@@ -161,6 +161,10 @@ public struct GeneralSettings: Equatable, Sendable {
     /// デーモンがキーを返さなければ nil（シェルのタブを復元できない古いデーモン）。
     /// 既定値を入れないのは、古いデーモンが知らないキーを保存せず、送っても値が戻ってしまうため。
     public var restoreShellTabs: Bool?
+    /// `restore.scrollback`（デーモンの停止時に各タブの画面とスクロールバックを保存し、次の起動で戻す。デーモンの既定は false。
+    /// restore-scrollback design D7）。デーモンがキーを返さなければ nil（画面を持ち越せない古いデーモン）。
+    /// `restoreShellTabs` と同じく既定値を入れない。
+    public var restoreScrollback: Bool?
     /// `automation.enabled`（外部のプログラムからのタブの操作を許可する。デーモンの既定は true。add-automation-cli design D12）。
     /// デーモンがキーを返さなければ nil（自動化の API を持たない古いデーモン）。`restoreShellTabs` と同じく既定値を入れない。
     /// 接続の `caps` の `automation` では決めない（無効にすると `caps` から消え、有効に戻せなくなるため）。
@@ -170,11 +174,13 @@ public struct GeneralSettings: Equatable, Sendable {
         shell: String = GeneralSettings.defaultShell,
         restoreEnabled: Bool = true,
         restoreShellTabs: Bool? = nil,
+        restoreScrollback: Bool? = nil,
         automationEnabled: Bool? = nil
     ) {
         self.shell = shell
         self.restoreEnabled = restoreEnabled
         self.restoreShellTabs = restoreShellTabs
+        self.restoreScrollback = restoreScrollback
         self.automationEnabled = automationEnabled
     }
 
@@ -183,6 +189,7 @@ public struct GeneralSettings: Equatable, Sendable {
         if let restore = json["restore"] as? [String: Any] {
             if let value = DisplaySettings.bool(restore["enabled"]) { restoreEnabled = value }
             restoreShellTabs = DisplaySettings.bool(restore["shell_tabs"])
+            restoreScrollback = DisplaySettings.bool(restore["scrollback"])
         }
         if let automation = json["automation"] as? [String: Any] {
             automationEnabled = DisplaySettings.bool(automation["enabled"])
@@ -323,15 +330,19 @@ public struct ConfigPatch: Equatable, Sendable, Encodable {
         public var enabled: Bool?
         /// `shell_tabs`（restore-all-tabs）。
         public var shellTabs: Bool?
+        /// `scrollback`（restore-scrollback）。nil なら送らない。
+        public var scrollback: Bool?
 
-        public init(enabled: Bool? = nil, shellTabs: Bool? = nil) {
+        public init(enabled: Bool? = nil, shellTabs: Bool? = nil, scrollback: Bool? = nil) {
             self.enabled = enabled
             self.shellTabs = shellTabs
+            self.scrollback = scrollback
         }
 
         enum CodingKeys: String, CodingKey {
             case enabled
             case shellTabs = "shell_tabs"
+            case scrollback
         }
     }
 
@@ -421,6 +432,7 @@ public struct ConfigPatch: Equatable, Sendable, Encodable {
         }
         if restore?.enabled != nil { keys.insert(.restoreEnabled) }
         if restore?.shellTabs != nil { keys.insert(.restoreShellTabs) }
+        if restore?.scrollback != nil { keys.insert(.restoreScrollback) }
         if automation?.enabled != nil { keys.insert(.automationEnabled) }
         return keys
     }
@@ -449,6 +461,7 @@ public struct ConfigPatch: Equatable, Sendable, Encodable {
         }
         if let value = restore?.enabled { settings.general.restoreEnabled = value }
         if let value = restore?.shellTabs { settings.general.restoreShellTabs = value }
+        if let value = restore?.scrollback { settings.general.restoreScrollback = value }
         if let value = automation?.enabled { settings.general.automationEnabled = value }
     }
 }

@@ -1651,3 +1651,88 @@ func TestParseKeepFlag(t *testing.T) {
 		}
 	}
 }
+
+// Tabghostty: restore-scrollback — restore.scrollback is off by default and a
+// configuration without the key means off (spec session-restore「Scrollback
+// restore is off by default」, design D7, D8).
+
+func TestRestoreScrollbackDefaultsToFalse(t *testing.T) {
+	if Defaults().Restore.Scrollback {
+		t.Fatal("Defaults().Restore.Scrollback = true, want false")
+	}
+	if newTestStore(t).Public().Restore.Scrollback {
+		t.Fatal("a new configuration has restore.scrollback = true, want false")
+	}
+}
+
+func TestOlderConfigRestoreScrollbackIsFalse(t *testing.T) {
+	store := storeWithConfig(t, `{"restore":{"enabled":true,"shell_tabs":true}}`)
+
+	if store.Public().Restore.Scrollback {
+		t.Fatal("restore.scrollback = true for a configuration without the key, want false")
+	}
+}
+
+func TestExplicitRestoreScrollbackIsKept(t *testing.T) {
+	store := storeWithConfig(t, `{"restore":{"scrollback":true}}`)
+
+	got := store.Public().Restore
+	if !got.Scrollback {
+		t.Fatal("explicit restore.scrollback=true was not kept")
+	}
+	if !got.Enabled || !got.ShellTabs || got.MaxSessions != 8 {
+		t.Fatalf("restore = %+v, want the other keys at their defaults", got)
+	}
+}
+
+func TestPatchRejectsANonBooleanRestoreScrollback(t *testing.T) {
+	store := storeWithConfig(t, `{"restore":{"scrollback":true}}`)
+	before := store.Public().Restore
+
+	for _, bad := range []any{"yes", 1, nil} {
+		if _, err := store.Patch(map[string]any{"restore": map[string]any{"scrollback": bad}}); err == nil && bad != nil {
+			t.Fatalf("Patch accepted restore.scrollback=%#v", bad)
+		}
+		if got := store.Public().Restore; !reflect.DeepEqual(got, before) {
+			t.Fatalf("stored restore changed to %+v after restore.scrollback=%#v, want %+v", got, bad, before)
+		}
+	}
+}
+
+// The app sends restore.scrollback on its own; every other restore key must
+// survive that partial patch.
+func TestPatchRestoreScrollbackKeepsTheOtherRestoreFields(t *testing.T) {
+	store := storeWithConfig(t, `{"restore":{"enabled":false,"commands":{"claude":"claude --resume"},
+		"max_sessions":4,"max_age_hours":0,"shell_tabs":false,"max_shell_tabs":10}}`)
+
+	got, err := store.Patch(map[string]any{"restore": map[string]any{"scrollback": true}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := RestoreConfig{
+		Enabled: false, Commands: map[string]string{"claude": "claude --resume"},
+		MaxSessions: 4, MaxAgeHours: 0, ShellTabs: false, MaxShellTabs: 10, Scrollback: true,
+		Trust: map[string]TrustRule{}, TrustDisabled: []string{},
+		KeepFlags: DefaultKeepFlags(),
+	}
+	if !reflect.DeepEqual(got.Restore, want) {
+		t.Fatalf("restore = %+v, want %+v", got.Restore, want)
+	}
+	if reloaded := store.Public().Restore; !reflect.DeepEqual(reloaded, want) {
+		t.Fatalf("stored restore = %+v, want %+v", reloaded, want)
+	}
+}
+
+// An older app knows only restore.enabled and patches it on its own;
+// restore.scrollback, which it has never heard of, must survive.
+func TestPatchRestoreEnabledKeepsRestoreScrollback(t *testing.T) {
+	store := storeWithConfig(t, `{"restore":{"scrollback":true}}`)
+
+	got, err := store.Patch(map[string]any{"restore": map[string]any{"enabled": false}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Restore.Enabled || !got.Restore.Scrollback {
+		t.Fatalf("restore = %+v, want enabled=false and scrollback=true kept", got.Restore)
+	}
+}

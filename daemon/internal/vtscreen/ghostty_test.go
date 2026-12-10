@@ -266,3 +266,158 @@ func firstLine(s string) string {
 	line, _, _ := strings.Cut(s, "\n")
 	return line
 }
+
+// Tabghostty: restore-scrollback tasks 2.3 — FinalExporter (design D2; spec session-restore
+// 「Saving tab screens at shutdown」). The formatter's behavior these rely on was checked in
+// tasks 1.1 (design D2「tasks 1 で確かめた結果」).
+
+func openExporter(t *testing.T, cols, rows int, data string) (Screen, FinalExporter) {
+	t.Helper()
+	s, err := Open(Options{Cols: cols, Rows: rows, ScrollbackLines: 10000})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = s.Close() })
+	if err := s.Feed([]byte(data)); err != nil {
+		t.Fatal(err)
+	}
+	e, ok := s.(FinalExporter)
+	if !ok {
+		t.Fatal("the ghostty screen model is not a FinalExporter")
+	}
+	return s, e
+}
+
+func mustExport(t *testing.T, e FinalExporter) string {
+	t.Helper()
+	out, err := e.ExportFinalVT()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(out)
+}
+
+func TestExportFinalVTWritesScrollbackAndStyles(t *testing.T) {
+	if !FinalExportSupported() {
+		t.Fatal("FinalExportSupported() = false in the ghostty build")
+	}
+	long := strings.Repeat("w", 100) // wraps at 80 columns
+	_, e := openExporter(t, 80, 24, numbered(1, 500)+"\x1b[31mFAIL\x1b[0m "+long+"\r\n$ ")
+
+	got := mustExport(t, e)
+
+	if strings.Count(got, "\n") != strings.Count(got, "\r\n") {
+		t.Fatalf("export has line feeds without a carriage return: %q", got[len(got)-120:])
+	}
+	lines := strings.Split(got, "\r\n")
+	if len(lines) != 502 {
+		t.Fatalf("export has %d lines, want 500 numbered lines, the FAIL line and the prompt", len(lines))
+	}
+	// Lines pushed off the 24-row screen come first, oldest to newest.
+	if want := numberedRows(1, 500); !reflect.DeepEqual(lines[:500], want) {
+		t.Fatalf("export starts %q, want lines 001-500 in order", lines[:3])
+	}
+	fail := lines[500]
+	if !strings.Contains(fail, "\x1b[") || !strings.Contains(fail, "FAIL") {
+		t.Fatalf("FAIL line = %q, want it styled with SGR", fail)
+	}
+	if !strings.Contains(fail, "\x1b[38;5;1mFAIL") && !strings.Contains(fail, "\x1b[31mFAIL") {
+		t.Fatalf("FAIL line = %q, want FAIL in red", fail)
+	}
+	if !strings.HasSuffix(fail, " "+long) {
+		t.Fatalf("FAIL line = %q, want the wrapped line joined into one", fail)
+	}
+	if strings.TrimRight(lines[501], " ") != "$" {
+		t.Fatalf("last line = %q, want the prompt", lines[501])
+	}
+}
+
+func TestExportFinalVTCarriesNoTerminalState(t *testing.T) {
+	_, e := openExporter(t, 40, 5,
+		"\x1b[?2004h\x1b[?1000h\x1b[?1006h\x1b]7;file://host/tmp/other\x07\x1b]0;my title\x07\x1b[4 q\x1b[?25l"+
+			"\x1b[31mred\x1b[0m text\r\n$ ")
+
+	got := mustExport(t, e)
+
+	for _, seq := range []string{"\x1b[?", "\x1b]", "2004", "1000", "/tmp/other", "my title", " q"} {
+		if strings.Contains(got, seq) {
+			t.Fatalf("export = %q, want no %q", got, seq)
+		}
+	}
+	if !strings.Contains(got, "red") || !strings.Contains(got, "text") {
+		t.Fatalf("export = %q, want the text", got)
+	}
+	// Only SGR sequences are left.
+	if rest := vtSequence.ReplaceAllStringFunc(got, func(seq string) string {
+		if strings.HasSuffix(seq, "m") && strings.HasPrefix(seq, "\x1b[") {
+			return ""
+		}
+		return seq
+	}); strings.Contains(rest, "\x1b") {
+		t.Fatalf("export = %q, want only SGR sequences", got)
+	}
+}
+
+// A tab on the alternate screen saves the primary screen: what it showed before the full-screen
+// program started. Each way of entering the alternate screen is left with ?1049l (tasks 1.1 (c)).
+func TestExportFinalVTSavesThePrimaryScreenOfAFullScreenProgram(t *testing.T) {
+	for _, enter := range []string{"\x1b[?1049h", "\x1b[?1047h", "\x1b[?47h"} {
+		t.Run(fmt.Sprintf("%q", enter), func(t *testing.T) {
+			_, e := openExporter(t, 40, 5, "$ ls\r\nmain.go  go.mod\r\n$ vim\r\n"+enter+
+				"\x1b[2J\x1b[H~ VIM SCREEN\r\n~\r\n~\r\n\x1b[7m-- INSERT --\x1b[0m")
+
+			got := mustExport(t, e)
+
+			if want := "$ ls\r\nmain.go  go.mod\r\n$ vim"; strings.TrimRight(got, " ") != want {
+				t.Fatalf("export = %q, want %q", got, want)
+			}
+		})
+	}
+}
+
+func TestExportFinalVTLeavesTheModelUnusable(t *testing.T) {
+	s, e := openExporter(t, 40, 5, "saved\r\n$ ")
+	mustExport(t, e)
+
+	if err := s.Feed([]byte("more")); err != ErrUnavailable {
+		t.Fatalf("Feed after export = %v, want ErrUnavailable", err)
+	}
+	if snap := s.Snapshot(SnapshotOptions{}); snap.Available {
+		t.Fatalf("Snapshot after export = %+v, want unavailable", snap)
+	}
+	if _, err := s.(TerminalEncoder).EncodeTerminalSnapshot(); err != ErrUnavailable {
+		t.Fatalf("EncodeTerminalSnapshot after export = %v, want ErrUnavailable", err)
+	}
+	if _, err := e.ExportFinalVT(); err != ErrUnavailable {
+		t.Fatalf("second export = %v, want ErrUnavailable", err)
+	}
+	if err := s.Close(); err != nil {
+		t.Fatalf("Close after export: %v", err)
+	}
+	closed, ce := openExporter(t, 40, 5, "x")
+	_ = closed.Close()
+	if _, err := ce.ExportFinalVT(); err != ErrUnavailable {
+		t.Fatalf("export of a closed model = %v, want ErrUnavailable", err)
+	}
+}
+
+func TestExportFinalVTReadsCompressedScrollback(t *testing.T) {
+	data := numbered(1, 3000) + "\x1b[32mgreen\x1b[0m\r\n$ "
+	_, plain := openExporter(t, 40, 5, data)
+	s, compressed := openExporter(t, 40, 5, data)
+	g := s.(*ghosttyScreen)
+	g.mu.Lock()
+	_, err := g.term.Compress(libghostty.TerminalCompressionFull)
+	g.mu.Unlock()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	want := mustExport(t, plain)
+	if got := mustExport(t, compressed); got != want {
+		t.Fatalf("export of the compressed terminal starts %q, want %q", firstLine(got), firstLine(want))
+	}
+	if !strings.HasPrefix(want, "line 001\r\n") {
+		t.Fatalf("export starts %q, want line 001", firstLine(want))
+	}
+}

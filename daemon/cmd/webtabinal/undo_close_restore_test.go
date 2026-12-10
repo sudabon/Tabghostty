@@ -155,7 +155,7 @@ func TestDaemonStopDuringTheGracePeriod(t *testing.T) {
 	}
 
 	next := &fakeManager{}
-	if got := runRestore(next, restoreConfig(), snapshotPath, nil); got != 0 || len(next.created) != 0 {
+	if got := runRestore(next, restoreConfig(), snapshotPath, "", nil); got != 0 || len(next.created) != 0 {
 		t.Fatalf("next start restored %d tab(s) %+v, want none", got, next.created)
 	}
 }

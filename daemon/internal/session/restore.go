@@ -18,14 +18,16 @@ const (
 // CreateRestored creates a session at cwd carrying memo and the recorded
 // notification mute. It exists so restore can reproduce a recorded tab, agent
 // or shell, in one step; everything else about the session is identical to a
-// user-created one.
+// user-created one. preamble, the tab's saved screen, is recorded as the start
+// of its output, before anything its new shell writes (CreateOpts.Preamble);
+// nil for none. Tabghostty: restore-scrollback design D5.
 //
 // The mute is in place when this returns, so it is set before any resume
 // command is typed into the tab. No change is announced: restore runs before
 // any client can connect, and a client that connects later reads the mute from
 // the session list.
-func (m *Manager) CreateRestored(cwd, memo string, notificationsMuted bool) (*Session, error) {
-	s, err := m.Create(cwd)
+func (m *Manager) CreateRestored(cwd, memo string, notificationsMuted bool, preamble []byte) (*Session, error) {
+	s, err := m.create(cwd, "", preamble)
 	if err != nil {
 		return nil, err
 	}

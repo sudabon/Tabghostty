@@ -1,6 +1,8 @@
 package main
 
 import (
+	"bytes"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -10,6 +12,7 @@ import (
 	"github.com/sudabon/webtabinal/internal/config"
 	"github.com/sudabon/webtabinal/internal/restore"
 	"github.com/sudabon/webtabinal/internal/session"
+	"github.com/sudabon/webtabinal/internal/vtscreen"
 )
 
 // liveRestoreEnv builds a real session.Manager against an isolated HOME so the
@@ -88,7 +91,7 @@ func TestLiveRestoreRecreatesTabsAndRunsTheCommand(t *testing.T) {
 		MaxAgeHours: 72,
 		Commands:    map[string]string{"claude": "echo WT_RESUMED_CLAUDE", "codex": "echo WT_RESUMED_CODEX"},
 	}
-	if got := runRestore(mgr, cfg, snapshotPath, nil); got != 2 {
+	if got := runRestore(mgr, cfg, snapshotPath, "", nil); got != 2 {
 		t.Fatalf("restored = %d, want 2", got)
 	}
 
@@ -119,7 +122,7 @@ func TestLiveRestoreDisabledCreatesNoSession(t *testing.T) {
 	}
 
 	cfg := config.RestoreConfig{Enabled: false, MaxSessions: 8, MaxAgeHours: 72}
-	if got := runRestore(mgr, cfg, snapshotPath, nil); got != 0 {
+	if got := runRestore(mgr, cfg, snapshotPath, "", nil); got != 0 {
 		t.Fatalf("restored = %d, want 0", got)
 	}
 	if list := mgr.List(); len(list) != 0 {
@@ -149,7 +152,7 @@ func TestLiveRestoreStagesTheSecondTabWithoutRunningIt(t *testing.T) {
 		Enabled: true, MaxSessions: 8, MaxAgeHours: 72,
 		Commands: map[string]string{"claude": "echo WT_STAGED"},
 	}
-	if got := runRestore(mgr, cfg, snapshotPath, nil); got != 2 {
+	if got := runRestore(mgr, cfg, snapshotPath, "", nil); got != 2 {
 		t.Fatalf("restored = %d, want both tabs", got)
 	}
 
@@ -201,7 +204,7 @@ func TestLiveRestoreReopensAMutedShellTabWithNothingTyped(t *testing.T) {
 		Enabled: true, MaxSessions: 8, MaxAgeHours: 72, ShellTabs: true, MaxShellTabs: 32,
 		Commands: map[string]string{"claude": "echo WT_RESUMED_CLAUDE"},
 	}
-	if got := runRestore(mgr, cfg, snapshotPath, nil); got != 2 {
+	if got := runRestore(mgr, cfg, snapshotPath, "", nil); got != 2 {
 		t.Fatalf("restored = %d, want 2", got)
 	}
 
@@ -227,5 +230,151 @@ func TestLiveRestoreReopensAMutedShellTabWithNothingTyped(t *testing.T) {
 	}
 	if out := string(s.Ring.Bytes()); strings.Contains(out, "echo") || strings.Contains(out, "WT_RESUMED") {
 		t.Fatalf("shell tab received input, want nothing typed\noutput:\n%s", out)
+	}
+}
+
+// Tabghostty: restore-scrollback — against real shells, the screens saved at
+// shutdown come back above a separator line in the restored tabs, the files go
+// away, and an old Claude permission box in a saved screen does not make the
+// restored tab blocked (spec session-restore「Restoring a saved screen」「Saved
+// content does not change the session」). Only a build whose screen model can
+// export (the ghostty tag) saves screens, so the test runs only there.
+func TestLiveRestoreFeedsSavedScreensAboveTheSeparator(t *testing.T) {
+	if !vtscreen.FinalExportSupported() {
+		t.Skip("this build's screen model cannot save screens (build with -tags ghostty)")
+	}
+	restoreJSON := `{"enabled":true,"scrollback":true,"max_sessions":8,"max_age_hours":72,
+		"shell_tabs":true,"max_shell_tabs":32,"commands":{"claude":"echo WT_RESUMED_CLAUDE"}}`
+	mgr, snapshotPath := liveRestoreEnv(t, restoreJSON)
+	screensDir := filepath.Join(filepath.Dir(snapshotPath), "restore-screens")
+
+	root := t.TempDir()
+	if resolved, err := filepath.EvalSymlinks(root); err == nil {
+		root = resolved
+	}
+	shellDir, agentDir := filepath.Join(root, "shell"), filepath.Join(root, "agent")
+	for _, p := range []string{shellDir, agentDir} {
+		if err := os.MkdirAll(p, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// The previous daemon's tabs: a shell that printed a red line and BUILD OK,
+	// and a tab that showed a Claude Code permission box.
+	shell, err := mgr.Create(shellDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	agent, err := mgr.Create(agentDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := shell.Write([]byte(`printf '\033[31mRED %s\033[0m\nBUILD %s\n' LINE OK` + "\n")); err != nil {
+		t.Fatal(err)
+	}
+	if err := agent.Write([]byte(`printf 'Do you want to %s?\n\342\235\257 1. Yes\n  2. No\n' proceed` + "\n")); err != nil {
+		t.Fatal(err)
+	}
+	waitForOutput(t, mgr, shell.ID, "BUILD OK")
+	waitForOutput(t, mgr, agent.ID, "Do you want to proceed?")
+
+	// The shutdown: the final snapshot, then its tabs' screens.
+	cfg := config.RestoreConfig{
+		Enabled: true, Scrollback: true, MaxSessions: 8, MaxAgeHours: 72, ShellTabs: true, MaxShellTabs: 32,
+		Commands: map[string]string{"claude": "echo WT_RESUMED_CLAUDE"},
+	}
+	entries := []restore.Entry{
+		{Order: 0, Cwd: shellDir, Kind: restore.KindShell, SeenAt: time.Now()},
+		{Order: 1, Cwd: agentDir, Agent: "claude", Kind: restore.KindAgent, SeenAt: time.Now()},
+	}
+	if err := restore.Save(snapshotPath, restore.Snapshot{UpdatedAt: time.Now(), Sessions: entries}); err != nil {
+		t.Fatal(err)
+	}
+	saveScreens(screenSave{Dir: screensDir, Restore: cfg, Exporter: mgr}, []restore.Recorded{
+		{Entry: entries[0], SessionID: shell.ID},
+		{Entry: entries[1], SessionID: agent.ID},
+	})
+	mgr.Close()
+
+	if got := mode(t, screensDir); got != 0o700 {
+		t.Fatalf("restore-screens mode = %o, want 700", got)
+	}
+	preambles := make([][]byte, 2)
+	for order := range preambles {
+		path := filepath.Join(screensDir, fmt.Sprintf("%d.vt", order))
+		if got := mode(t, path); got != 0o600 {
+			t.Fatalf("%s mode = %o, want 600", path, got)
+		}
+		content, savedAt, ok, err := restore.LoadScreen(screensDir, order)
+		if err != nil || !ok {
+			t.Fatalf("saved screen %d: ok %v, err %v", order, ok, err)
+		}
+		preambles[order] = append(bytes.TrimRight(content, "\r\n"), restore.Separator(savedAt)...)
+	}
+	if !bytes.Contains(preambles[0], []byte("\x1b[")) || !bytes.Contains(preambles[0], []byte("RED LINE")) {
+		t.Fatalf("saved shell screen = %q, want the red line with its style", preambles[0])
+	}
+
+	// The next start.
+	store, err := config.LoadOrCreate()
+	if err != nil {
+		t.Fatal(err)
+	}
+	next := session.NewManager(store, nil)
+	t.Cleanup(next.Close)
+	if got := runRestore(next, cfg, snapshotPath, screensDir, nil); got != 2 {
+		t.Fatalf("restored = %d, want 2", got)
+	}
+	if _, err := os.Stat(screensDir); !os.IsNotExist(err) {
+		t.Fatalf("restore-screens still exists after the restore pass: %v", err)
+	}
+
+	list := next.List()
+	if len(list) != 2 || list[0].Cwd != shellDir || list[1].Cwd != agentDir {
+		t.Fatalf("sessions = %+v, want the shell and agent tabs", list)
+	}
+	waitForOutput(t, next, list[1].ID, "WT_RESUMED_CLAUDE")
+	restoredShell, _ := next.Get(list[0].ID)
+	deadline := time.Now().Add(20 * time.Second)
+	for !restoredShell.Info().PromptSeen && time.Now().Before(deadline) {
+		time.Sleep(20 * time.Millisecond)
+	}
+	if !restoredShell.Info().PromptSeen {
+		t.Fatalf("the restored shell never showed its prompt:\n%q", restoredShell.Ring.Bytes())
+	}
+
+	for i, info := range list {
+		s, _ := next.Get(info.ID)
+		ring := s.Ring.Bytes()
+		if !bytes.HasPrefix(ring, preambles[i]) {
+			t.Fatalf("tab %d ring starts %q, want its saved screen and the separator first", i, ring[:min(len(ring), 80)])
+		}
+		if len(ring) == len(preambles[i]) {
+			t.Fatalf("tab %d ring holds only the saved screen, want the new shell's output after it", i)
+		}
+		lines := s.ScreenSnapshot(vtscreen.SnapshotOptions{}).Lines
+		saved, sep, prompt := -1, -1, -1
+		for j, line := range lines {
+			switch {
+			case saved < 0 && (strings.Contains(line, "BUILD OK") || strings.Contains(line, "2. No")):
+				saved = j
+			case sep < 0 && strings.Contains(line, "のセッションから復元"):
+				sep = j
+			case sep >= 0 && prompt < 0 && strings.Contains(line, "$"):
+				prompt = j
+			}
+		}
+		if saved < 0 || sep <= saved || prompt <= sep {
+			t.Fatalf("tab %d screen = %q, want saved lines, then the separator, then the new prompt", i, lines)
+		}
+	}
+
+	// The saved permission box is above the new prompt, but no agent runs in
+	// the tab, so the detector reports none and nothing is blocked.
+	time.Sleep(2 * time.Second)
+	for _, info := range next.List() {
+		if info.AgentState == "blocked" || info.Agent != "" {
+			t.Fatalf("restored tab %s = agent %q state %q, want no agent", info.Cwd, info.Agent, info.AgentState)
+		}
 	}
 }

@@ -198,3 +198,13 @@ func FuzzFeed(f *testing.F) {
 		_ = s.Feed([]byte("x"))
 	})
 }
+
+// Tabghostty: restore-scrollback design D2. The charmbracelet model has no scrollback, so it never
+// writes a screen out at shutdown, in either build. The type is checked without opening a model:
+// closing x/vt's emulator races with its reply reader under -race.
+func TestCharmModelIsNotAFinalExporter(t *testing.T) {
+	var s Screen = (*emulatorScreen)(nil)
+	if _, ok := s.(FinalExporter); ok {
+		t.Fatalf("%T must not implement FinalExporter", s)
+	}
+}
