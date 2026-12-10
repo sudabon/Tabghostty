@@ -123,4 +123,68 @@ import Testing
         #expect(output.contains("stdout"))
         #expect(output.contains("stderr"))
     }
+
+    @Test func detachedSpawnResetsTheSignalState() throws {
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("TabghosttyDesktopSupportTests-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let logPath = directory.appendingPathComponent("child.log").path
+
+        // テストランナーのスレッドの状態に左右されないよう、SIGWINCH をブロックした専用スレッドから起動する
+        // （アプリでは、シグナルをブロックした協調スレッドから起動されるのと同じ条件）。
+        let outcome = SpawnOutcome()
+        let finished = DispatchSemaphore(value: 0)
+        let thread = Thread {
+            var blocked = sigset_t()
+            sigemptyset(&blocked)
+            sigaddset(&blocked, SIGWINCH)
+            let maskCode = pthread_sigmask(SIG_BLOCK, &blocked, nil)
+            let result = Result {
+                try spawnDetachedProcess(
+                    executablePath: "/bin/sh",
+                    arguments: ["-c", "trap 'echo WINCH-RECEIVED' WINCH; kill -WINCH $$; sleep 0.2"],
+                    logPath: logPath
+                )
+            }
+            outcome.set(maskCode: maskCode, result: result)
+            finished.signal()
+        }
+        thread.start()
+        #expect(finished.wait(timeout: .now() + 5) == .success)
+
+        let (maskCode, result) = try #require(outcome.get())
+        #expect(maskCode == 0)
+        let pid = try result.get()
+        defer {
+            _ = kill(-pid, SIGKILL)
+            var status: Int32 = 0
+            _ = waitpid(pid, &status, 0)
+        }
+
+        let deadline = Date().addingTimeInterval(2)
+        var output = ""
+        repeat {
+            if let data = FileManager.default.contents(atPath: logPath) {
+                output = String(decoding: data, as: UTF8.self)
+            }
+            if output.contains("WINCH-RECEIVED") { break }
+            usleep(10_000)
+        } while Date() < deadline
+        #expect(output.contains("WINCH-RECEIVED"))
+    }
+}
+
+/// 専用スレッドでの起動結果をテストのスレッドへ渡す入れ物。
+private final class SpawnOutcome: @unchecked Sendable {
+    private let lock = NSLock()
+    private var value: (maskCode: Int32, result: Result<pid_t, any Error>)?
+
+    func set(maskCode: Int32, result: Result<pid_t, any Error>) {
+        lock.withLock { value = (maskCode, result) }
+    }
+
+    func get() -> (maskCode: Int32, result: Result<pid_t, any Error>)? {
+        lock.withLock { value }
+    }
 }
