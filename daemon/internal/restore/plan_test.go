@@ -3,6 +3,7 @@ package restore
 import (
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -784,5 +785,206 @@ func TestBuildPlanVersion1EntryResumesWithTheBuiltin(t *testing.T) {
 
 	if len(plan.Items) != 1 || plan.Items[0].Command != "claude --continue" || plan.Items[0].FromArgv {
 		t.Fatalf("items = %+v, want claude --continue", plan.Items)
+	}
+}
+
+// Tabghostty: resume-keep-flags — session-restore「Restoring with kept resume
+// flags」(design D6, assumptions A12, A14-A16).
+
+func flagsEntry(order int, cwd string, id string, flags ...string) Entry {
+	e := resumeEntry(order, cwd, "claude", "claude", "--resume", id)
+	e.ResumeFlags = flags
+	return e
+}
+
+// keepOpts is trustedOpts with the allow list keep_flags gives.
+func keepOpts(t *testing.T, cfg config.RestoreConfig, keepFlags ...string) PlanOpts {
+	t.Helper()
+	opts := trustedOpts(cfg)
+	allow, problems := resume.ParseAllow(keepFlags)
+	if len(problems) > 0 {
+		t.Fatalf("ParseAllow(%q): %v", keepFlags, problems)
+	}
+	opts.KeepFlags = allow
+	return opts
+}
+
+func defaultKeepOpts(t *testing.T, cfg config.RestoreConfig) PlanOpts {
+	return keepOpts(t, cfg, config.DefaultKeepFlags()...)
+}
+
+func TestBuildPlanTypesKeptFlagsAfterTheArgv(t *testing.T) {
+	cfg := restoreCfg()
+	snap := Snapshot{Sessions: []Entry{flagsEntry(0, "/Users/me/proj", planUUID, "--model", "opus", "--permission-mode", "plan")}}
+
+	plan := BuildPlan(snap, cfg, defaultKeepOpts(t, cfg))
+
+	item := plan.Items[0]
+	want := quotedClaude(planUUID) + " '--model' 'opus' '--permission-mode' 'plan'\n"
+	if item.Input() != want || !item.FromArgv {
+		t.Fatalf("input = %q, want %q", item.Input(), want)
+	}
+	if strings.Join(item.KeptFlags, " ") != "--model --permission-mode" || item.DroppedFlags != 0 || item.FlagsTooLong {
+		t.Fatalf("item = %+v, want the two flag names kept and nothing dropped", item)
+	}
+}
+
+func TestBuildPlanDropsAWithdrawnOptIn(t *testing.T) {
+	cfg := restoreCfg()
+	snap := Snapshot{Sessions: []Entry{
+		flagsEntry(0, "/a", planUUID, "--dangerously-skip-permissions", "--model", "opus"),
+		flagsEntry(1, "/b", planUUID2, "--permission-mode", "bypassPermissions", "--model", "opus"),
+	}}
+
+	plan := BuildPlan(snap, cfg, defaultKeepOpts(t, cfg))
+
+	first, second := plan.Items[0], plan.Items[1]
+	if want := quotedClaude(planUUID) + " '--model' 'opus'\n"; first.Input() != want {
+		t.Fatalf("input = %q, want %q", first.Input(), want)
+	}
+	if first.DroppedFlags != 1 || strings.Join(first.DroppedFlagNames, " ") != "--dangerously-skip-permissions" {
+		t.Fatalf("item = %+v, want the one dropped flag counted and named", first)
+	}
+	if want := quotedClaude(planUUID2) + " '--model' 'opus'\n"; second.Input() != want {
+		t.Fatalf("input = %q, want %q", second.Input(), want)
+	}
+	if second.DroppedFlags != 2 || strings.Join(second.DroppedFlagNames, " ") != "--permission-mode" {
+		t.Fatalf("item = %+v, want the bypass mode dropped and named without its value", second)
+	}
+
+	// Still listed, both are typed.
+	plan = BuildPlan(snap, cfg, keepOpts(t, cfg, "--model <value>", "--permission-mode <value>", "--dangerously-skip-permissions"))
+	if want := quotedClaude(planUUID) + " '--dangerously-skip-permissions' '--model' 'opus'\n"; plan.Items[0].Input() != want {
+		t.Fatalf("input = %q, want %q", plan.Items[0].Input(), want)
+	}
+	if want := quotedClaude(planUUID2) + " '--permission-mode' 'bypassPermissions' '--model' 'opus'\n"; plan.Items[1].Input() != want {
+		t.Fatalf("input = %q, want %q", plan.Items[1].Input(), want)
+	}
+}
+
+func TestBuildPlanChecksEditedFlagsAgain(t *testing.T) {
+	cfg := restoreCfg()
+	snap := Snapshot{Sessions: []Entry{flagsEntry(0, "/a", planUUID, "--model", "opus", "--resume", planUUID2, "/tmp/run.sh")}}
+
+	plan := BuildPlan(snap, cfg, defaultKeepOpts(t, cfg))
+
+	item := plan.Items[0]
+	if want := quotedClaude(planUUID) + " '--model' 'opus'\n"; item.Input() != want {
+		t.Fatalf("input = %q, want %q", item.Input(), want)
+	}
+	if item.DroppedFlags != 3 {
+		t.Fatalf("dropped = %d, want 3", item.DroppedFlags)
+	}
+	for _, name := range item.DroppedFlagNames {
+		if strings.Contains(name, planUUID2) || strings.Contains(name, "run.sh") || name == "--resume" {
+			t.Fatalf("dropped names %q hold an element that is not an allow-listed flag", item.DroppedFlagNames)
+		}
+	}
+}
+
+func TestBuildPlanUntrustedArgvGetsNoFlags(t *testing.T) {
+	cfg := restoreCfg()
+	cfg.TrustDisabled = []string{"claude"}
+	snap := Snapshot{Sessions: []Entry{flagsEntry(0, "/a", planUUID, "--model", "opus")}}
+
+	plan := BuildPlan(snap, cfg, defaultKeepOpts(t, cfg))
+
+	item := plan.Items[0]
+	if item.Input() != "claude --continue\n" || item.FromArgv || item.KeptFlags != nil {
+		t.Fatalf("item = %+v, want claude --continue without flags", item)
+	}
+}
+
+func TestBuildPlanOnlyHookEntriesGetFlags(t *testing.T) {
+	cfg := restoreCfg()
+	osc := flagsEntry(0, "/a", planUUID, "--model", "opus")
+	osc.ResumeSource = "osc7577"
+	snap := Snapshot{Sessions: []Entry{osc}}
+
+	plan := BuildPlan(snap, cfg, defaultKeepOpts(t, cfg))
+
+	if item := plan.Items[0]; item.Input() != quotedClaude(planUUID)+"\n" || item.KeptFlags != nil || item.DroppedFlags != 0 {
+		t.Fatalf("item = %+v, want the recorded argv alone", item)
+	}
+}
+
+func TestBuildPlanFlagsLineTooLong(t *testing.T) {
+	cfg := restoreCfg()
+	// Each value stays within the 256-byte value check; two of them reach
+	// the line limit.
+	argv := []string{"claude", "--resume", planUUID}
+	first := "/" + strings.Repeat("b", 200)
+	base := len(resume.Join(append(append([]string(nil), argv...), "--add-dir", first, "--add-dir", "/")))
+	exact := "/" + strings.Repeat("a", config.MaxResumeCommandLen-base)
+	over := exact + "a"
+	snap := Snapshot{Sessions: []Entry{
+		flagsEntry(0, "/a", planUUID, "--add-dir", first, "--add-dir", exact),
+		flagsEntry(1, "/b", planUUID2, "--add-dir", first, "--add-dir", over),
+	}}
+
+	plan := BuildPlan(snap, cfg, defaultKeepOpts(t, cfg))
+
+	if got := len(plan.Items[0].Command); got != config.MaxResumeCommandLen || plan.Items[0].FlagsTooLong {
+		t.Fatalf("item 0 = %+v (%d characters), want the flags typed at exactly the limit", plan.Items[0], got)
+	}
+	second := plan.Items[1]
+	if second.Input() != quotedClaude(planUUID2)+"\n" || !second.FlagsTooLong || second.DroppedFlags != 4 {
+		t.Fatalf("item 1 = %+v, want the recorded argv alone", second)
+	}
+}
+
+func TestBuildPlanSameArgvWithDifferentFlagsRunsOnce(t *testing.T) {
+	cfg := restoreCfg()
+	snap := Snapshot{Sessions: []Entry{
+		flagsEntry(0, "/a", planUUID, "--model", "opus"),
+		flagsEntry(1, "/b", planUUID, "--model", "sonnet"),
+	}}
+
+	plan := BuildPlan(snap, cfg, defaultKeepOpts(t, cfg))
+
+	first, second := plan.Items[0], plan.Items[1]
+	if first.Input() != quotedClaude(planUUID)+" '--model' 'opus'\n" || !first.Autorun {
+		t.Fatalf("item 0 = %+v, want its line run", first)
+	}
+	if second.Input() != quotedClaude(planUUID)+" '--model' 'sonnet'" || second.Autorun {
+		t.Fatalf("item 1 = %+v, want its line staged", second)
+	}
+}
+
+func TestBuildPlanWithoutAnAllowListTypesNoFlags(t *testing.T) {
+	cfg := restoreCfg()
+	snap := Snapshot{Sessions: []Entry{flagsEntry(0, "/a", planUUID, "--model", "opus")}}
+
+	for name, opts := range map[string]PlanOpts{
+		"no allow list":    trustedOpts(cfg),
+		"empty allow list": keepOpts(t, cfg),
+	} {
+		plan := BuildPlan(snap, cfg, opts)
+		if item := plan.Items[0]; item.Input() != quotedClaude(planUUID)+"\n" || item.DroppedFlags != 2 {
+			t.Fatalf("%s: item = %+v, want the argv alone and both elements dropped", name, item)
+		}
+	}
+}
+
+// session-restore「Round trip with flag values」: the typed line, read by a
+// shell, gives back the argv and every flag element unchanged.
+func TestBuildPlanFlagsRoundTripThroughShell(t *testing.T) {
+	sh, err := exec.LookPath("sh")
+	if err != nil {
+		t.Skip("sh not available")
+	}
+	cfg := restoreCfg()
+	flags := []string{"--add-dir", "/Users/me/my proj", "--add-dir", "/Users/me/it's", "--add-dir", "/Users/me/日本語"}
+	snap := Snapshot{Sessions: []Entry{flagsEntry(0, "/a", planUUID, flags...)}}
+
+	item := BuildPlan(snap, cfg, defaultKeepOpts(t, cfg)).Items[0]
+	out, err := exec.Command(sh, "-c", `printf '%s\n' `+item.Input()).Output()
+	if err != nil {
+		t.Fatalf("sh -c: %v", err)
+	}
+	got := strings.Split(strings.TrimSuffix(string(out), "\n"), "\n")
+	want := append([]string{"claude", "--resume", planUUID}, flags...)
+	if len(got) != 9 || strings.Join(got, "\x00") != strings.Join(want, "\x00") {
+		t.Fatalf("shell read %q, want %q", got, want)
 	}
 }

@@ -710,6 +710,7 @@ func TestRestoreDefaults(t *testing.T) {
 		Enabled: true, Commands: map[string]string{}, MaxSessions: 8, MaxAgeHours: 72,
 		ShellTabs: true, MaxShellTabs: 32,
 		Trust: map[string]TrustRule{}, TrustDisabled: []string{},
+		KeepFlags: DefaultKeepFlags(),
 	}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("restore = %+v, want %+v", got, want)
@@ -867,6 +868,7 @@ func TestPatchShellTabsKeepsTheOtherRestoreFields(t *testing.T) {
 		Enabled: true, Commands: map[string]string{"claude": "claude --resume"},
 		MaxSessions: 4, MaxAgeHours: 0, ShellTabs: false, MaxShellTabs: 10,
 		Trust: map[string]TrustRule{}, TrustDisabled: []string{},
+		KeepFlags: DefaultKeepFlags(),
 	}
 	if !reflect.DeepEqual(got.Restore, want) {
 		t.Fatalf("restore = %+v, want %+v", got.Restore, want)
@@ -1477,6 +1479,175 @@ func TestPatchRejectsOutOfRangeUndoCloseGrace(t *testing.T) {
 		}
 		if got := store.Get().UndoClose.GraceSeconds; got != 10 {
 			t.Fatalf("a rejected patch changed grace_seconds to %d", got)
+		}
+	}
+}
+
+// Tabghostty: resume-keep-flags — agent-resume「Resume flag configuration」
+// (design D5, assumption A13).
+
+func TestKeepFlagsDefaults(t *testing.T) {
+	want := []string{"--model <value>", "--permission-mode <value>", "--add-dir <value>"}
+	if got := DefaultKeepFlags(); !reflect.DeepEqual(got, want) {
+		t.Fatalf("DefaultKeepFlags() = %q, want %q", got, want)
+	}
+	if got := Defaults().Restore.KeepFlags; !reflect.DeepEqual(got, want) {
+		t.Fatalf("Defaults().Restore.KeepFlags = %q, want %q", got, want)
+	}
+	if got := newTestStore(t).Public().Restore.KeepFlags; !reflect.DeepEqual(got, want) {
+		t.Fatalf("new config keep_flags = %q, want %q", got, want)
+	}
+}
+
+func TestKeepFlagsAbsentOrNullGetsDefaults(t *testing.T) {
+	for name, raw := range map[string]string{
+		"absent": `{"restore":{"enabled":true}}`,
+		"null":   `{"restore":{"keep_flags":null}}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			got := storeWithConfig(t, raw).Public().Restore.KeepFlags
+			if !reflect.DeepEqual(got, DefaultKeepFlags()) {
+				t.Fatalf("keep_flags = %q, want the defaults", got)
+			}
+		})
+	}
+}
+
+func TestExplicitEmptyKeepFlagsIsPreserved(t *testing.T) {
+	store := storeWithConfig(t, `{"restore":{"keep_flags":[]}}`)
+	got := store.Public().Restore.KeepFlags
+	if got == nil || len(got) != 0 {
+		t.Fatalf("keep_flags = %#v, want an empty non-nil slice", got)
+	}
+	// A patch of another key must not refill it.
+	patched, err := store.Patch(map[string]any{"restore": map[string]any{"enabled": false}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if patched.Restore.KeepFlags == nil || len(patched.Restore.KeepFlags) != 0 {
+		t.Fatalf("keep_flags after patch = %#v, want it still empty", patched.Restore.KeepFlags)
+	}
+	reloaded, err := LoadOrCreate()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := reloaded.Public().Restore.KeepFlags; got == nil || len(got) != 0 {
+		t.Fatalf("keep_flags after reload = %#v, want it still empty", got)
+	}
+}
+
+func TestPatchRejectsInvalidKeepFlags(t *testing.T) {
+	store := newTestStore(t)
+	before := store.Public()
+
+	tests := []struct {
+		name    string
+		entries []any
+	}{
+		{"resume", []any{"--resume <value>"}},
+		{"continue", []any{"--continue"}},
+		{"print", []any{"--print"}},
+		{"session id", []any{"--session-id <value>"}},
+		{"short form", []any{"-m <value>"}},
+		{"other placeholder", []any{"--model <id>"}},
+		{"upper case", []any{"--Model"}},
+		{"name of 65 characters", []any{"--" + strings.Repeat("a", 63)}},
+		{"same name twice", []any{"--model <value>", "--model"}},
+		{"blank", []any{""}},
+		{"no dashes", []any{"model <value>"}},
+		{"trailing space", []any{"--model "}},
+		{"value with an equals sign", []any{"--model=<value>"}},
+		{"leading dash after the dashes", []any{"---model"}},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			if _, err := store.Patch(map[string]any{"restore": map[string]any{"keep_flags": tc.entries}}); err == nil {
+				t.Fatalf("Patch accepted keep_flags %q", tc.entries)
+			}
+			if !reflect.DeepEqual(store.Public().Restore, before.Restore) {
+				t.Fatalf("stored restore changed to %+v, want %+v", store.Public().Restore, before.Restore)
+			}
+		})
+	}
+}
+
+func TestPatchAcceptsValidKeepFlags(t *testing.T) {
+	store := newTestStore(t)
+	entries := []string{"--model <value>", "--dangerously-skip-permissions", "--add-dir <value>", "--" + strings.Repeat("a", 62), "--x1-2"}
+	got, err := store.Patch(map[string]any{"restore": map[string]any{"keep_flags": entries}})
+	if err != nil {
+		t.Fatalf("Patch: %v", err)
+	}
+	if !reflect.DeepEqual(got.Restore.KeepFlags, entries) {
+		t.Fatalf("keep_flags = %q, want %q", got.Restore.KeepFlags, entries)
+	}
+	got, err = store.Patch(map[string]any{"restore": map[string]any{"keep_flags": []any{}}})
+	if err != nil {
+		t.Fatalf("Patch with []: %v", err)
+	}
+	if got.Restore.KeepFlags == nil || len(got.Restore.KeepFlags) != 0 {
+		t.Fatalf("keep_flags = %#v, want an empty non-nil slice", got.Restore.KeepFlags)
+	}
+	got, err = store.Patch(map[string]any{"restore": map[string]any{"keep_flags": nil}})
+	if err != nil {
+		t.Fatalf("Patch with null: %v", err)
+	}
+	if !reflect.DeepEqual(got.Restore.KeepFlags, DefaultKeepFlags()) {
+		t.Fatalf("keep_flags = %q, want null to bring back the defaults", got.Restore.KeepFlags)
+	}
+}
+
+func TestLoadKeepsInvalidKeepFlagsInTheFile(t *testing.T) {
+	// Loading never validates: the daemon starts, and the resume package
+	// logs and drops the invalid entry (resume.ParseAllow).
+	store := storeWithConfig(t, `{"restore":{"keep_flags":["--model <value>","--continue"]}}`)
+	got := store.Public().Restore.KeepFlags
+	if !reflect.DeepEqual(got, []string{"--model <value>", "--continue"}) {
+		t.Fatalf("keep_flags = %q, want the file's entries", got)
+	}
+}
+
+func TestGetDoesNotShareKeepFlagsBacking(t *testing.T) {
+	store := storeWithConfig(t, `{"restore":{"keep_flags":["--model <value>"]}}`)
+
+	cfg := store.Get()
+	cfg.Restore.KeepFlags[0] = "tampered"
+
+	if got := store.Get().Restore.KeepFlags; !reflect.DeepEqual(got, []string{"--model <value>"}) {
+		t.Fatalf("keep_flags = %q, want the caller's write not to reach it", got)
+	}
+	// The defaults handed out must not share storage either.
+	d := DefaultKeepFlags()
+	d[0] = "tampered"
+	if got := DefaultKeepFlags()[0]; got != "--model <value>" {
+		t.Fatalf("DefaultKeepFlags()[0] = %q after a caller's write", got)
+	}
+}
+
+func TestParseKeepFlag(t *testing.T) {
+	tests := []struct {
+		entry      string
+		name       string
+		takesValue bool
+		ok         bool
+	}{
+		{"--model <value>", "--model", true, true},
+		{"--dangerously-skip-permissions", "--dangerously-skip-permissions", false, true},
+		{"--0", "--0", false, true},
+		{"--" + strings.Repeat("a", 62), "--" + strings.Repeat("a", 62), false, true},
+		{"--" + strings.Repeat("a", 63), "", false, false},
+		{"--resume", "", false, false},
+		{"--session-id <value>", "", false, false},
+		{"--", "", false, false},
+		{"--model  <value>", "", false, false},
+		{"--model <value> <value>", "", false, false},
+		{"--mo_del", "", false, false},
+		{"--modèle", "", false, false},
+	}
+	for _, tc := range tests {
+		name, takesValue, err := ParseKeepFlag(tc.entry)
+		if (err == nil) != tc.ok || name != tc.name || takesValue != tc.takesValue {
+			t.Errorf("ParseKeepFlag(%q) = %q, %v, %v; want %q, %v, ok=%v", tc.entry, name, takesValue, err, tc.name, tc.takesValue, tc.ok)
 		}
 	}
 }

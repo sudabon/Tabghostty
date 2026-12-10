@@ -329,6 +329,20 @@ func (m *Manager) ReportHookResume(id string, rep HookResumeReport) error {
 		m.logResume(s, logSource, 0, "rejected: "+reason)
 		return &ResumeRejectedError{Reason: reason}
 	}
+	// Tabghostty: resume-keep-flags design D4. Only a Claude Code report
+	// that passed the trust rules has its foreground arguments read.
+	var flags []string
+	accepted := "accepted"
+	if rep.Agent == claudeHookAgent {
+		var printRun bool
+		var note string
+		flags, printRun, note = m.keptHookFlags(s, rep.Argv)
+		if printRun {
+			m.logResume(s, logSource, 0, "rejected: "+printRunReason)
+			return &ResumeRejectedError{Reason: printRunReason}
+		}
+		accepted += ", " + note
+	}
 
 	store := s.Resume()
 	s.mu.Lock()
@@ -338,8 +352,8 @@ func (m *Manager) ReportHookResume(id string, rep HookResumeReport) error {
 	}
 	s.mu.Unlock()
 	before := store.Has()
-	store.SetHook(rep.Argv, cwd, rep.Source, time.Now())
-	m.logResume(s, logSource, 0, "accepted")
+	store.SetHook(rep.Argv, flags, cwd, rep.Source, time.Now())
+	m.logResume(s, logSource, 0, accepted)
 	if !before {
 		m.notifyChange()
 	}

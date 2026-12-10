@@ -44,6 +44,11 @@ type Entry struct {
 	Argv []string `json:"argv,omitempty"`
 	// ResumeSource says where Argv was obtained.
 	ResumeSource string `json:"resume_source,omitempty"`
+	// ResumeFlags are the kept flags of a Claude Code hook record. An entry
+	// carries them only with Argv and ResumeSource "hook:claude"; BuildPlan
+	// examines them again with the restore.keep_flags in force and types the
+	// ones that remain after Argv. Tabghostty: resume-keep-flags design D6.
+	ResumeFlags []string `json:"resume_flags,omitempty"`
 	// NotificationsMuted is whether the tab's notifications were muted.
 	NotificationsMuted bool `json:"notifications_muted,omitempty"`
 }
@@ -125,6 +130,7 @@ func Load(path string) (Snapshot, error) {
 			e.Kind = KindAgent
 			e.Argv = nil
 			e.ResumeSource = ""
+			e.ResumeFlags = nil
 			e.NotificationsMuted = false
 		}
 	case 2:

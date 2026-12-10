@@ -68,6 +68,11 @@ git -C ../webtabinal archive <commit> go.mod go.sum LICENSE cmd internal tests/f
 | `internal/session/undo.go`、`manager_undo_test.go` | `add-undo-close-tab` design D1・D3〜D7・D12: 利用者が閉じる `Delete`（猶予があり終了していなければ隠す、それ以外はすぐ終わらせて一覧へ）、猶予のタイマーと締め切り（`expire`）、隠したセッションのシェルが終わったときの `retireHidden`、`ReopenClosed`（猶予の間は同じ `*Session` を元の位置へ、2 段目は `CreateRestored` で新しいタブを作り、信頼ルールを通った再開レコードは実行、そうでなければ `restore.ResolveCommand` の再開コマンドを置くだけ）、`ClosedTabs`、`SetOnHide`・`IsHidden`。「隠した状態から出る」移り変わりは `m.mu` の中で `hidden` から消した者だけが進める。テストは `/bin/sh` の実際のシェル（`trap ... HUP` で SIGHUP を確かめる）と、締め切りと戻すのを同時に 100 回呼ぶ `-race` のテスト |
 | `internal/server/undo_close_test.go` | `add-undo-close-tab` design D2・D8: 隠したセッションの `output`・`attach`・`input`・`resize`・`state`・OSC の `notify`・フックの `notify`、隠れている間に `blocked` になったセッションを戻しても `notify` が出ないこと、`POST /api/sessions/reopen-closed`・`GET /api/sessions/closed`（新しい順、再開レコードの中身を出さない、401）、`undo_close` の宣言 |
 | `cmd/webtabinal/undo_close_restore_test.go` | `add-undo-close-tab` design D1・D12: 隠したセッションが記録係の観測に入らず、次の比較で `restore.json` から外れること、猶予の間に止めると最終のスナップショットに入らず、プロセスが終わり、次の起動で作られないこと（`restore.go` は変えていない） |
+| `internal/agentdetect/procargs.go`、`procargs_test.go` | `resume-keep-flags`（`openspec/changes/resume-keep-flags` design D2）: `KERN_PROCARGS2` の中身から引数だけを解く `ParseProcArgs`（`argc` は 1〜4096、`argc` 個を読んだところで止め、後ろの環境変数には触れない。エラーに中身を出さない。ビルドタグ無し）と、合成したバッファでの表のテスト |
+| `internal/agentdetect/procargs_darwin.go`、`procargs_darwin_test.go`、`procargs_other.go` | `resume-keep-flags` design D2: `ProcessArgv`（darwin は `unix.SysctlRaw("kern.procargs2", pid)`、それ以外は `errors.ErrUnsupported`）と、子プロセスの `/bin/sleep 30` と終わったプロセスでのテスト |
+| `internal/resume/flags.go`、`flags_test.go` | `resume-keep-flags` design D3: `ClaudeArgs`（`claude`・`…/claude`・`node …/claude`）、`ParseAllow`（`restore.keep_flags` から許可リスト。不正な項目と重複は捨てて返す）、`KeepFlags`（`--` まで、許可リストのフラグと検査に通った値だけ、`--name=value` をそろえる、`--permission-mode bypassPermissions` は `--dangerously-skip-permissions` を書いたときだけ。冪等）、`IsPrintRun`、`FitsLine`（512 文字）、`FlagNames`（ログ用に名前だけ）とその表のテスト |
+| `internal/session/resume_flags.go`、`resume_flags_test.go`、`resume_flags_darwin_test.go` | `resume-keep-flags` design D1・D4: Claude Code のフックの報告が信頼ルールに通った後に、フォアグラウンドのプロセスの引数を 1 回だけ読む（`ForegroundPID` → シェルなら読まない → `ProcessArgv`）。差し替えられる読み取り（`Manager.SetForegroundArgvReader`）、print の実行の拒否、記録するフラグとログの理由（フラグの名前だけ）。偽の読み取りでのテストと、darwin の本物の `bash`（`claude` という名前のシンボリックリンク）でのテスト |
+| `internal/server/resume_flags_test.go` | `resume-keep-flags`: `PUT /api/sessions/{id}/resume` でのフラグの記録、print の実行の 422、報告の `argv` に混ぜたフラグの 422、`PATCH /api/config` の `restore.keep_flags` の反映と 400、合成した `KERN_PROCARGS2`（環境変数を含む）を通して一覧・応答・ログにフラグの値も環境変数も出ないことのテスト |
 
 ### 変更したファイル
 
@@ -124,6 +129,15 @@ git -C ../webtabinal archive <commit> go.mod go.sum LICENSE cmd internal tests/f
 | `internal/server/api.go`、`server.go` | `add-undo-close-tab` design D8: `POST /api/sessions/reopen-closed`（`200` と `SessionInfo`、無ければ `404`）と `GET /api/sessions/closed`（`{"closed": [...]}`）。`DELETE /api/sessions/{id}` の応答は変えない |
 | `internal/server/capabilities.go` | `add-undo-close-tab` design D9: `undo_close`（常に出す。`undo_close.grace_seconds` が `0` でも 2 段目から戻せるため） |
 | `internal/config/config.go`、`config_test.go` | `add-undo-close-tab` design D10: `undo_close.grace_seconds`（既定 `10`。`PATCH` は 0〜300 の外を `400`、読み込みでは 0〜300 に丸める）とそのテスト |
+| `go.mod` | `resume-keep-flags` design D2: `golang.org/x/sys` を indirect から直接の依存にする（版は `v0.41.0` のまま） |
+| `internal/agentdetect/process.go`、`process_stub.go` | `resume-keep-flags` design D2: `foregroundPID` を `ForegroundPID` として公開する（unix 以外は `errors.ErrUnsupported`） |
+| `internal/resume/record.go`、`record_test.go` | `resume-keep-flags` design D4: `Record.Flags`（フックの記録だけ。空は `nil`）、`SetHook` が `flags` を受け取りコピーで持つ、`Current` がコピーを返す。そのテスト（OSC 7577 の記録は持たない） |
+| `internal/session/manager.go`、`resume.go`、`resume_test.go` | `resume-keep-flags` design D4: `Manager.readForegroundArgv`。`ReportHookResume` が、`agent` が `claude` で信頼ルールに通った報告について引数を読み、print の実行なら `ResumeRejectedError`（422、記録は変えない）、そうでなければ `SetHook` にフラグを渡し、ログに理由かフラグの名前を足す。テストの `SetHook` の呼び出しを直す |
+| `internal/restore/snapshot.go`、`snapshot_test.go` | `resume-keep-flags` design D6・D7: `Entry.ResumeFlags`（`resume_flags,omitempty`）、版 1 の項目では `nil`。往復、空のときにキーが無いこと、`ResumeFlags` を持たない構造体でも読めることのテスト |
+| `internal/restore/recorder.go`、`recorder_test.go` | `resume-keep-flags` design D6: `Observed.Flags`。`Entries` は `argv` があり `resume_source` が `hook:claude` でフラグが空でないときだけ `resume_flags` に写す（それ以外は `nil`） |
+| `internal/restore/plan.go`、`plan_test.go` | `resume-keep-flags` design D6: `PlanOpts.KeepFlags`。`argv` から戻す `hook:claude` の項目に、今の許可リストで読み直したフラグを 512 文字に収まるときだけ足す（`PlanItem.KeptFlags`・`DroppedFlags`・`DroppedFlagNames`・`FlagsTooLong`。値は持たない）。重複の判定のキーを `Join(Argv)` にする。シェルでの往復のテスト |
+| `internal/config/config.go`、`config_test.go` | `resume-keep-flags` design D5: `restore.keep_flags`（`DefaultKeepFlags`、無い・`null` なら既定、`[]` は残す）、`ParseKeepFlag`・`ValidateKeepFlags` と `PATCH` での検証（形、64 文字、`--continue`・`--resume`・`--print`・`--session-id`、重複）、`clone` での複製、そのテスト |
+| `cmd/webtabinal/main.go`、`restore.go`、`restore_test.go` | `resume-keep-flags` design D5・D6: 起動時に不正な `restore.keep_flags` の項目をログに出す（`logKeepFlagProblems`）。`observedFrom` がフラグを写し、`runRestore` が `ParseAllow` で `PlanOpts.KeepFlags` を渡し、ログに足したフラグと捨てたフラグの名前と数だけを出す。版ずれ（版 1、`resume_flags` の無い版 2、フラグ無しの記録、設定ファイルの既定と `[]`）のテスト |
 
 ## 取り込み元から引き継いだ既知の問題
 

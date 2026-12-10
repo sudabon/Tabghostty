@@ -82,6 +82,88 @@ type RestoreConfig struct {
 	// TrustDisabled names trust rules, built-in or not, that match nothing.
 	// Tabghostty: add-precise-agent-resume.
 	TrustDisabled []string `json:"trust_disabled"`
+	// KeepFlags is the allow list of Claude Code flags a resumed
+	// conversation keeps: each entry is "--name" or "--name <value>". A
+	// missing key or null means DefaultKeepFlags; an explicit [] keeps none.
+	// Not shown in the settings window. Tabghostty: resume-keep-flags
+	// design D5.
+	KeepFlags []string `json:"keep_flags"`
+}
+
+// DefaultKeepFlags is the allow list a configuration without
+// restore.keep_flags gets. It never holds --dangerously-skip-permissions,
+// which the user must list. Tabghostty: resume-keep-flags design D5.
+func DefaultKeepFlags() []string {
+	return []string{"--model <value>", "--permission-mode <value>", "--add-dir <value>"}
+}
+
+// Shape of restore.keep_flags entries. Tabghostty: resume-keep-flags design
+// D5, assumption A13.
+const (
+	// KeepFlagValue is the placeholder of a flag that takes one value.
+	KeepFlagValue = "<value>"
+	// MaxKeepFlagNameLen bounds a flag name, its leading -- included.
+	MaxKeepFlagNameLen = 64
+)
+
+// forbiddenKeepFlags may never be kept: each would pick another conversation
+// than the recorded one, or turn the resumed tab into a print run.
+var forbiddenKeepFlags = map[string]bool{
+	"--continue":   true,
+	"--resume":     true,
+	"--print":      true,
+	"--session-id": true,
+}
+
+// ParseKeepFlag checks one restore.keep_flags entry and returns the flag name
+// and whether the flag takes a value. The name is -- followed by a lowercase
+// ASCII letter or digit and then lowercase ASCII letters, digits and -, at
+// most MaxKeepFlagNameLen characters in all; a flag that takes a value is
+// written "--name <value>". Tabghostty: resume-keep-flags design D5.
+func ParseKeepFlag(entry string) (name string, takesValue bool, err error) {
+	name, placeholder, takesValue := strings.Cut(entry, " ")
+	if takesValue && placeholder != KeepFlagValue {
+		return "", false, fmt.Errorf("restore.keep_flags entry %.80q must be --name or --name %s", entry, KeepFlagValue)
+	}
+	if !validKeepFlagName(name) {
+		return "", false, fmt.Errorf("restore.keep_flags entry %.80q must name a flag as -- and lowercase letters, digits and -, at most %d characters", entry, MaxKeepFlagNameLen)
+	}
+	if forbiddenKeepFlags[name] {
+		return "", false, fmt.Errorf("restore.keep_flags must not list %s", name)
+	}
+	return name, takesValue, nil
+}
+
+func validKeepFlagName(name string) bool {
+	if len(name) < 3 || len(name) > MaxKeepFlagNameLen || !strings.HasPrefix(name, "--") {
+		return false
+	}
+	for i := 2; i < len(name); i++ {
+		c := name[i]
+		lowerOrDigit := ('a' <= c && c <= 'z') || ('0' <= c && c <= '9')
+		if !lowerOrDigit && (i == 2 || c != '-') {
+			return false
+		}
+	}
+	return true
+}
+
+// ValidateKeepFlags checks restore.keep_flags as PATCH /api/config does: every
+// entry has the shape ParseKeepFlag accepts, and no two entries name the same
+// flag. Tabghostty: resume-keep-flags design D5.
+func ValidateKeepFlags(entries []string) error {
+	seen := make(map[string]bool, len(entries))
+	for _, entry := range entries {
+		name, _, err := ParseKeepFlag(entry)
+		if err != nil {
+			return err
+		}
+		if seen[name] {
+			return fmt.Errorf("restore.keep_flags names %s more than once", name)
+		}
+		seen[name] = true
+	}
+	return nil
 }
 
 // AutomationConfig controls the automation APIs behind tabghostty-daemon's
@@ -265,6 +347,7 @@ func Defaults() Config {
 			MaxShellTabs:  32,
 			Trust:         map[string]TrustRule{},
 			TrustDisabled: []string{},
+			KeepFlags:     DefaultKeepFlags(),
 		},
 		ConfirmCloseRunning: true,
 		CopyOnSelect:        false,
@@ -402,6 +485,11 @@ func (s *Store) applyDefaults() {
 	if s.cfg.Restore.TrustDisabled == nil {
 		s.cfg.Restore.TrustDisabled = []string{}
 	}
+	// Like notification.commands: a missing key or null is nil and gets the
+	// default list, an explicit [] survives. Tabghostty: resume-keep-flags.
+	if s.cfg.Restore.KeepFlags == nil {
+		s.cfg.Restore.KeepFlags = DefaultKeepFlags()
+	}
 	// automation.enabled needs no fill-in either: a missing key stays at the
 	// default true and an explicit false survives (add-automation-cli D10).
 	// undo_close.grace_seconds likewise keeps an explicit 0. A value outside
@@ -449,6 +537,9 @@ func (c Config) clone() Config {
 	}
 	if c.Restore.TrustDisabled != nil {
 		c.Restore.TrustDisabled = slices.Clone(c.Restore.TrustDisabled)
+	}
+	if c.Restore.KeepFlags != nil {
+		c.Restore.KeepFlags = slices.Clone(c.Restore.KeepFlags)
 	}
 	return c
 }
@@ -594,6 +685,10 @@ func validateRestore(r RestoreConfig) error {
 		if strings.TrimSpace(name) == "" {
 			return fmt.Errorf("restore.trust_disabled entries must not be blank")
 		}
+	}
+	// Tabghostty: resume-keep-flags design D5.
+	if err := ValidateKeepFlags(r.KeepFlags); err != nil {
+		return err
 	}
 	return nil
 }

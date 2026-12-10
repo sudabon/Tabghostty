@@ -2,6 +2,7 @@ package main
 
 import (
 	"log"
+	"strings"
 
 	"github.com/sudabon/webtabinal/internal/config"
 	"github.com/sudabon/webtabinal/internal/restore"
@@ -39,6 +40,7 @@ func observedFrom(list []session.Info, records func(id string) (resume.Record, b
 			if r, ok := records(info.ID); ok {
 				o.Argv = r.Argv
 				o.ResumeSource = r.Source
+				o.Flags = r.Flags // Tabghostty: resume-keep-flags
 			}
 		}
 		out = append(out, o)
@@ -71,7 +73,11 @@ func runRestore(mgr restoreSessions, cfg config.RestoreConfig, path string, logg
 	// The trust rules in force now decide whether a recorded command is typed.
 	// Rules config.json gets wrong are logged once at startup (runServe).
 	rules, _ := resume.BuildRules(cfg)
-	plan := restore.BuildPlan(snap, cfg, restore.PlanOpts{Trust: rules})
+	// Likewise the restore.keep_flags in force decide which recorded flags
+	// are typed; entries config.json gets wrong are logged at startup
+	// (logKeepFlagProblems). Tabghostty: resume-keep-flags design D6.
+	allow, _ := resume.ParseAllow(cfg.KeepFlags)
+	plan := restore.BuildPlan(snap, cfg, restore.PlanOpts{Trust: rules, KeepFlags: allow})
 	for _, skip := range plan.Skips {
 		if skip.Entry.Kind == restore.KindShell {
 			logf(logger, "restore: skipped %s (shell): %s", skip.Entry.Cwd, skip.Reason)
@@ -103,12 +109,18 @@ func runRestore(mgr restoreSessions, cfg config.RestoreConfig, path string, logg
 		}
 		if item.FromArgv {
 			// The recorded command can hold a conversation ID or other
-			// secrets, so it is never logged.
-			if item.Autorun {
-				logf(logger, "restore: %s at %s runs its recorded resume command", item.Agent, item.Cwd)
-			} else {
-				logf(logger, "restore: %s at %s staged its recorded resume command without running it", item.Agent, item.Cwd)
+			// secrets, so it is never logged; of its kept flags only the
+			// names are.
+			with := ""
+			if len(item.KeptFlags) > 0 {
+				with = " with kept flags " + strings.Join(item.KeptFlags, ", ")
 			}
+			if item.Autorun {
+				logf(logger, "restore: %s at %s runs its recorded resume command%s", item.Agent, item.Cwd, with)
+			} else {
+				logf(logger, "restore: %s at %s staged its recorded resume command without running it%s", item.Agent, item.Cwd, with)
+			}
+			logDroppedFlags(logger, item)
 			continue
 		}
 		if item.Autorun {
@@ -129,5 +141,33 @@ func runRestore(mgr restoreSessions, cfg config.RestoreConfig, path string, logg
 func logf(logger *log.Logger, format string, args ...any) {
 	if logger != nil {
 		logger.Printf(format, args...)
+	}
+}
+
+// logDroppedFlags says that recorded flags were not typed, with how many
+// elements and the known flag names among them, never a value. Tabghostty:
+// resume-keep-flags design D6.
+func logDroppedFlags(logger *log.Logger, item restore.PlanItem) {
+	if item.DroppedFlags == 0 {
+		return
+	}
+	why := "not kept by restore.keep_flags"
+	if item.FlagsTooLong {
+		why = "the line would be too long"
+	}
+	names := ""
+	if len(item.DroppedFlagNames) > 0 {
+		names = " (" + strings.Join(item.DroppedFlagNames, ", ") + ")"
+	}
+	logf(logger, "restore: %s at %s: dropped %d recorded flag element(s)%s: %s", item.Agent, item.Cwd, item.DroppedFlags, names, why)
+}
+
+// logKeepFlagProblems logs, once at startup, each restore.keep_flags entry
+// config.json gets wrong; it is ignored and the others still apply.
+// Tabghostty: resume-keep-flags design D5.
+func logKeepFlagProblems(entries []string, logger *log.Logger) {
+	_, problems := resume.ParseAllow(entries)
+	for _, p := range problems {
+		logf(logger, "restore.keep_flags: %v", p)
 	}
 }
