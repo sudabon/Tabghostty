@@ -163,6 +163,7 @@ public final class TerminalView: NSView {
     /// 点滅の切り替えで再描画を頼んでいる最中（`wakeDisplayLink` がアイドルの時計を進めないように）。
     private var isBlinkInvalidation = false
     private var resizeTask: Task<Void, Never>?
+    private var isInLiveResize = false
     private var windowObservers: [NSObjectProtocol] = []
 
     private var contrastCache: [ColorPair: ColorRGB] = [:]
@@ -258,9 +259,11 @@ public final class TerminalView: NSView {
         displayLink = nil
 
         guard let window else {
+            isInLiveResize = false
             stopBlinking()
             return
         }
+        isInLiveResize = window.inLiveResize
         let center = NotificationCenter.default
         for name in [NSWindow.didBecomeKeyNotification, NSWindow.didResignKeyNotification] {
             windowObservers.append(center.addObserver(forName: name, object: window, queue: .main) { [weak self] _ in
@@ -272,6 +275,17 @@ public final class TerminalView: NSView {
             forName: NSWindow.didChangeOcclusionStateNotification, object: window, queue: .main
         ) { [weak self] _ in
             MainActor.assumeIsolated { self?.occlusionDidChange() }
+        })
+        // ウィンドウのライブドラッグ中は中間の resize を保留し、終了時に最終サイズを即座に確定する。
+        windowObservers.append(center.addObserver(
+            forName: NSWindow.willStartLiveResizeNotification, object: window, queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated { self?.liveResizeDidStart() }
+        })
+        windowObservers.append(center.addObserver(
+            forName: NSWindow.didEndLiveResizeNotification, object: window, queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated { self?.liveResizeDidEnd() }
         })
         // vsync に合わせて tick する（spec: terminal-rendering「Idle efficiency」）。
         let link = displayLink(target: self, selector: #selector(displayLinkFired(_:)))
@@ -472,8 +486,25 @@ public final class TerminalView: NSView {
         renderer.layoutChanged()
     }
 
+    private func liveResizeDidStart() {
+        isInLiveResize = true
+        resizeTask?.cancel()
+        resizeTask = nil
+    }
+
+    private func liveResizeDidEnd() {
+        isInLiveResize = false
+        resizeTask?.cancel()
+        resizeTask = nil
+        applyGridSize()
+    }
+
     private func scheduleGridUpdate() {
         resizeTask?.cancel()
+        if isInLiveResize || window?.inLiveResize == true {
+            resizeTask = nil
+            return
+        }
         resizeTask = Task { [weak self] in
             try? await Task.sleep(for: GridGeometry.debounce)
             guard !Task.isCancelled else { return }

@@ -149,6 +149,23 @@ import Testing
         #expect(sink.frames == [.resize(sid: "s1", cols: 90, rows: 30)])
     }
 
+    // Requirement: All sessions share the window's grid size — Scenario: Resize frame precedes mode 2048 report
+    @Test func resizeFramePrecedesMode2048InBandReport() async throws {
+        let sink = RecordingSink()
+        let controller = try makeController(sink)
+        await controller.setViewGrid(.init(cols: 60, rows: 20, cellWidthPx: 16, cellHeightPx: 34))
+        await controller.attach()
+        await controller.receiveReplay([], done: true)
+        await controller.receiveOutput(bytes("\u{1b}[?2048h"))
+        sink.removeAll()
+
+        await controller.setViewGrid(.init(cols: 120, rows: 40, cellWidthPx: 16, cellHeightPx: 34))
+        #expect(sink.frames == [
+            .resize(sid: "s1", cols: 120, rows: 40),
+            .input(sid: "s1", bytes: bytes("\u{1b}[48;40;120;1360;1920t")),
+        ])
+    }
+
     // Requirement: Input batching and gating — Scenario: Fast typing
     @MainActor
     @Test func keysInOneRunLoopTurnAreSentAsOneFrame() async throws {

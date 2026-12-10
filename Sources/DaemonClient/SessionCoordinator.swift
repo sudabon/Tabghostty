@@ -85,15 +85,17 @@ public final class SessionCoordinator {
     /// ウィンドウの端末領域のグリッドサイズ。全セッションの端末に反映する。
     public var viewGrid: TerminalController.GridSize? {
         didSet {
-            guard let viewGrid, viewGrid != oldValue else { return }
-            let controllers = registry.all
-            Task {
-                for controller in controllers {
-                    await controller.setViewGrid(viewGrid)
-                }
-            }
+            guard viewGrid != oldValue else { return }
+            gridGeneration &+= 1
+            startGridPropagationIfNeeded()
         }
     }
+    /// `viewGrid` が変わるたびに進める世代番号（伝播ループの途中脱出・最新値収束に使う）。
+    private var gridGeneration: UInt64 = 0
+    /// 全セッションへ適用し終えた最新の世代番号。
+    private var appliedGridGeneration: UInt64 = 0
+    /// `viewGrid` を全セッションへ直列に伝播する単一タスク。
+    private var gridPropagationTask: Task<Void, Never>?
 
     private var didBootstrap = false
     /// 接続し直したので、次の `sessions` で一覧に残っているセッションを attach し直す。
@@ -419,5 +421,35 @@ public final class SessionCoordinator {
         guard reportedConnection != connected else { return }
         reportedConnection = connected
         onConnectionChange?(connected)
+    }
+
+    private func startGridPropagationIfNeeded() {
+        guard gridPropagationTask == nil else { return }
+        gridPropagationTask = Task { [weak self] in
+            while let self, self.appliedGridGeneration != self.gridGeneration {
+                let generation = self.gridGeneration
+                guard let target = self.viewGrid else {
+                    self.appliedGridGeneration = generation
+                    break
+                }
+                for controller in self.controllersForGridPropagation() {
+                    await controller.setViewGrid(target)
+                    if self.gridGeneration != generation { break }
+                }
+                if self.gridGeneration == generation {
+                    self.appliedGridGeneration = generation
+                }
+            }
+            self?.gridPropagationTask = nil
+        }
+    }
+
+    /// グリッドサイズ伝播の対象一覧。表示中のセッションを先頭にして優先的に反映する。
+    private func controllersForGridPropagation() -> [TerminalController] {
+        let all = registry.all
+        guard let active = activeController, all.contains(where: { $0 === active }) else {
+            return all
+        }
+        return [active] + all.filter { $0 !== active }
     }
 }
