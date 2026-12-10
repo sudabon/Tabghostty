@@ -44,6 +44,11 @@ type Manager struct {
 	resumeSched agentdetect.Scheduler
 	resumeSub   func()
 	closeOnce   sync.Once
+	// readForegroundArgv reads the argument list of a session's foreground
+	// process when a Claude Code hook report is accepted; nil means the
+	// operating system's record (resume_flags.go). Tabghostty:
+	// resume-keep-flags design D4.
+	readForegroundArgv func(*Session) ([]string, error)
 
 	// hidden holds the sessions the user closed that are still in their grace
 	// period: they stay in sessions (so polling, detection, and Close still

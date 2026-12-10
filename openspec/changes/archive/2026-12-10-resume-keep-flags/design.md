@@ -43,7 +43,7 @@
 
 - `process.go` の `foregroundPID` を `ForegroundPID(pty PTYConn) (int, error)` として公開する（`process_stub.go` にも、エラーを返す同名の関数を足す）。フォアグラウンドのプロセスグループ ID を、そのままプロセス ID として扱う（エージェントの検出と同じ。前提 A2）。シェルの pid と同じなら読まない。
 - 新規 `procargs_darwin.go`（`//go:build darwin`）の `ProcessArgv(pid int) ([]string, error)` が `unix.SysctlRaw("kern.procargs2", pid)` を呼ぶ。`golang.org/x/sys` はすでにモジュールグラフにあるので、`go.mod` で直接の依存に上げるだけで、新しい版は取らない（前提 A18）。`procargs_other.go`（`!darwin`）は `errors.ErrUnsupported` を返す（前提 A19）。
-- 新規 `procargs.go`（ビルドタグ無し）の `parseProcArgs(buf []byte) ([]string, error)` が中身を解く: 先頭 4 バイトの `argc`（リトルエンディアン。macOS の arm64・amd64 はどちらもリトルエンディアン）→ 実行ファイルのパス（NUL で終わる）→ 埋めの NUL → `argc` 個の NUL で終わる文字列。`argc` 個を読んだところで止め、その後ろ（環境変数）には触れない（前提 A17）。`argc` が 1〜4096 でない、途中でバッファが尽きる、のどちらもエラーにする。ビルドタグを付けないので、合成したバッファでどの環境でもテストできる。
+- 新規 `procargs.go`（ビルドタグ無し）の `ParseProcArgs(buf []byte) ([]string, error)` が中身を解く（`internal/session`・`internal/server` のテストが環境変数を含む合成のバッファを同じパーサーに通せるように公開する）: 先頭 4 バイトの `argc`（リトルエンディアン。macOS の arm64・amd64 はどちらもリトルエンディアン）→ 実行ファイルのパス（NUL で終わる）→ 埋めの NUL → `argc` 個の NUL で終わる文字列。`argc` 個を読んだところで止め、その後ろ（環境変数）には触れない（前提 A17）。`argc` が 1〜4096 でない、途中でバッファが尽きる、のどちらもエラーにする。ビルドタグを付けないので、合成したバッファでどの環境でもテストできる。
 - 代わりの案:
   - `ps -o args=` を読む → 空白で区切られた 1 行しか得られず、要素の境目（`"fix the bug"` のような空白を含む要素）が分からない。採らない。
   - `syscall.Syscall6(SYS___SYSCTL, …)` を自分で書く → 低レベルのコードが増える。`x/sys` は `gopsutil` などと同じ呼び方で済む。採らない。
@@ -68,6 +68,7 @@
 - `IsPrintRun` なら、信頼ルールの失敗と同じエラーの種類を返し、`api.go` は 422 にする（前提 A10）。ログは「print run」とセッション ID だけ。
 - そうでなければ `KeepFlags`、`FitsLine` に通らなければ空にし、`Record.Flags` に入れて枠を置き換える。読み取りに失敗したら `Flags` を空にして今までどおり受理し、理由（「foreground is the shell」「not claude」「read failed」）だけをログに出す（前提 A3）。
 - `Record` の `Flags` は、`Manager.ResumeRecord(id)` がコピーして返す。`Info` には何も足さない（`resumable` は今までどおり）。OSC 7577 の枠は `Flags` を持たない。
+- 一覧の `command`（`Info.Command`）は、シェル統合がコマンドの開始時に送るコマンド行で、取り込み元の webtabinal からある。利用者が `claude --model sonnet` と打てば、そこには `sonnet` が出る。これは再開レコードとは別の経路で、アプリの表示に使われているので、この change では変えない。spec「Kept resume flags stay private」は、記録したフラグと読んだ引数から一覧に何も出さないことを求め、`command` はその外に置く（9.3 の実機の確認で、`command` に起動のフラグが出ることが分かった）。
 
 ### D5. 設定（`internal/config/config.go`）
 
@@ -113,7 +114,7 @@
 - A5. 値を取るかどうかは `restore.keep_flags` の書き方（`--name` か `--name <value>`）で決める。値を取るフラグは次の要素を必ず値として取る。`--name=value` も受け付け、`--name`・`value` の 2 要素にそろえて記録する。D3、D5。
 - A6. `--add-dir /a /b` のような可変長の値は、1 つ目だけを引き継ぐ。2 つ目以降は位置引数と区別できないので捨てる。README で `--add-dir /a --add-dir /b` の形を案内する。
 - A7. 値の検査は「1〜256 バイトの正しい UTF-8、制御文字なし、`-` で始まらない」。文字の種類は絞らない。`--add-dir` に日本語や空白を含むパスが来うるうえ、打つときは 1 要素ずつシングルクォートで囲むので、シェルの特殊文字は効かない。`-` で始まる値を拒むのは、Claude Code がそれを別のオプションと読みうるため。
-- A8. `--permission-mode bypassPermissions` は `--dangerously-skip-permissions` と同じ権限を与えるので、`--dangerously-skip-permissions` を書いたときだけ引き継ぐ。値は大文字と小文字を区別せずに比べる。値の許可リスト（`default`・`acceptEdits`・`plan`・`dontAsk` だけ）にはしない。新しいモードが足されるたびに引き継げなくなるのを避け、危険と分かっている値だけを止める。tasks の 1.2 で、今の Claude Code の `--permission-mode` の値を確かめる。
+- A8. `--permission-mode bypassPermissions` は `--dangerously-skip-permissions` と同じ権限を与えるので、`--dangerously-skip-permissions` を書いたときだけ引き継ぐ。値は大文字と小文字を区別せずに比べる。値の許可リスト（`default`・`acceptEdits`・`plan`・`auto`・`dontAsk`・`manual` だけ）にはしない。新しいモードが足されるたびに引き継げなくなるのを避け、危険と分かっている値だけを止める。tasks の 1.2 で確かめた結果（Claude Code 2.1.341 の `claude --help` と公式の CLI の文書）: `--permission-mode` の値は `default`・`acceptEdits`・`plan`・`auto`・`dontAsk`・`bypassPermissions`・`manual`（`default` の別名）で、`--dangerously-skip-permissions` と同等と書かれているのは `bypassPermissions` だけ。`--allow-dangerously-skip-permissions` は `bypassPermissions` を Shift+Tab の切り替えに加えるだけで、起動のときには確認を飛ばさない。既定の並びに無いので、利用者が書かない限り引き継がない。
 - A9. `--print` の判定は広めにとる（`p` を含む短いオプションの塊、たとえば `-dp` も print とみなす）。誤って print とみなしても、記録しないだけで `claude --continue` に戻るので安全側である。`--` より後ろは見ない。
 - A10. print の実行の報告は、信頼ルールに通らなかった報告と同じく 422 にし、記録は変えない（既存のフックの記録も消さない）。add-precise-agent-resume の「Resume report API」（形と信頼ルールを通れば 204、そうでなければ 422）と食い違わないように、「信頼ルールに通らないものとして扱う」と定めた。`resume-report` は応答を見ないので、利用者からは見えない。D4。
 - A11. フラグは `argv` に混ぜず、`Record.Flags` と `resume_flags` に別に持つ。D6。

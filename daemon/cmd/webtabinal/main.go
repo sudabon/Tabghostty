@@ -150,6 +150,8 @@ func runServe() error {
 	for _, p := range problems {
 		logger.Printf("restore.trust: %v", p)
 	}
+	// Tabghostty: resume-keep-flags. Likewise an invalid keep_flags entry.
+	logKeepFlagProblems(cfg.Get().Restore.KeepFlags, logger)
 
 	mgr := session.NewManager(cfg, logger)
 	// One deferred call keeps the shutdown order: the recorder's last

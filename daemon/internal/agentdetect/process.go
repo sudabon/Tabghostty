@@ -31,7 +31,7 @@ func (s SessionInspector) Inspect() ForegroundInfo {
 	if s.PTY == nil {
 		return info
 	}
-	fgPID, err := foregroundPID(s.PTY)
+	fgPID, err := ForegroundPID(s.PTY)
 	if err != nil || fgPID <= 0 {
 		return info
 	}
@@ -57,7 +57,11 @@ func (s SessionInspector) Inspect() ForegroundInfo {
 	return info
 }
 
-func foregroundPID(pty PTYConn) (int, error) {
+// ForegroundPID returns the foreground process group ID of the terminal pty,
+// which the agent detection and the resume flags both take as the ID of the
+// foreground process. Tabghostty: exported for
+// openspec/changes/resume-keep-flags design D2.
+func ForegroundPID(pty PTYConn) (int, error) {
 	rc, err := pty.SyscallConn()
 	if err != nil {
 		return 0, err

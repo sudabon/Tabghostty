@@ -30,7 +30,14 @@ type Observed struct {
 	// add-precise-agent-resume.
 	Argv         []string
 	ResumeSource string
+	// Flags are the record's kept flags. Only an agent entry whose argv came
+	// from a Claude Code hook carries them. Tabghostty: resume-keep-flags.
+	Flags []string
 }
+
+// hookClaudeSource is the resume source of a Claude Code hook record, the only
+// one with kept flags. Tabghostty: resume-keep-flags design D6.
+const hookClaudeSource = "hook:claude"
 
 // Entries builds the snapshot entries for a set of live sessions, in the order
 // given. Every tab that is still running and has a working directory is
@@ -63,6 +70,12 @@ func Entries(observed []Observed, overrides map[string]string, now time.Time) []
 			if len(o.Argv) > 0 {
 				e.Argv = append([]string(nil), o.Argv...)
 				e.ResumeSource = o.ResumeSource
+				// Kept flags ride only with a Claude Code hook's argv, and
+				// none is recorded as nil for the same reason as argv.
+				// Tabghostty: resume-keep-flags design D6.
+				if o.ResumeSource == hookClaudeSource && len(o.Flags) > 0 {
+					e.ResumeFlags = append([]string(nil), o.Flags...)
+				}
 			}
 		}
 		out = append(out, e)

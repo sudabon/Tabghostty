@@ -579,3 +579,86 @@ func TestRecorderDoesNotRewriteForAnEmptyArgv(t *testing.T) {
 		t.Fatalf("snapshot was rewritten at %v (was %v) for an empty argv", got, before)
 	}
 }
+
+// Tabghostty: resume-keep-flags — session-restore「Recording kept resume
+// flags」(design D6).
+
+func TestEntriesCarriesKeptResumeFlags(t *testing.T) {
+	now := time.Date(2026, 8, 19, 9, 0, 0, 0, time.UTC)
+	flags := []string{"--model", "opus"}
+	got := Entries([]Observed{
+		{Order: 0, Cwd: "/a", Agent: "claude", Argv: claudeArgv(recUUID), ResumeSource: "hook:claude", Flags: flags},
+	}, nil, now)
+
+	if !reflect.DeepEqual(got[0].ResumeFlags, []string{"--model", "opus"}) {
+		t.Fatalf("entry = %+v, want resume_flags --model opus", got[0])
+	}
+	flags[1] = "tampered"
+	if got[0].ResumeFlags[1] != "opus" {
+		t.Fatal("the entry shares the observed flags")
+	}
+}
+
+func TestEntriesLeavesResumeFlagsOffOtherEntries(t *testing.T) {
+	now := time.Date(2026, 8, 19, 9, 0, 0, 0, time.UTC)
+	flags := []string{"--model", "opus"}
+	pi := []string{"pi", "--session", recUUID}
+	got := Entries([]Observed{
+		{Order: 0, Cwd: "/a", Agent: "pi", Argv: pi, ResumeSource: "osc7577", Flags: flags},
+		{Order: 1, Cwd: "/b", Agent: "claude", ResumeSource: "hook:claude", Flags: flags},
+		{Order: 2, Cwd: "/c", Agent: "", Argv: claudeArgv(recUUID), ResumeSource: "hook:claude", Flags: flags},
+		{Order: 3, Cwd: "/d", Agent: "codex", Argv: []string{"codex", "resume", recUUID}, ResumeSource: "hook:codex", Flags: flags},
+		{Order: 4, Cwd: "/e", Agent: "claude", Argv: claudeArgv(recUUID), ResumeSource: "hook:claude", Flags: []string{}},
+		{Order: 5, Cwd: "/f", Agent: "claude", Argv: claudeArgv(recUUID), ResumeSource: "hook:claude"},
+	}, nil, now)
+
+	for _, e := range got {
+		if e.ResumeFlags != nil {
+			t.Fatalf("entry %d = %+v, want no resume_flags", e.Order, e)
+		}
+	}
+}
+
+func TestRecorderWritesWhenResumeFlagsChange(t *testing.T) {
+	observed := func(flags []string) []Observed {
+		return []Observed{{Order: 0, Cwd: "/a", Agent: "claude", Argv: claudeArgv(recUUID), ResumeSource: "hook:claude", Flags: flags}}
+	}
+	h := newRecorderHarness(t, observed([]string{"--model", "opus"}))
+	h.tick()
+	if snap := h.load(); !reflect.DeepEqual(snap.Sessions[0].ResumeFlags, []string{"--model", "opus"}) {
+		t.Fatalf("snapshot = %+v, want resume_flags --model opus", snap.Sessions)
+	}
+
+	h.setObserved(observed([]string{"--model", "sonnet"}))
+	h.tick()
+	if snap := h.load(); !reflect.DeepEqual(snap.Sessions[0].ResumeFlags, []string{"--model", "sonnet"}) {
+		t.Fatalf("snapshot = %+v, want the changed flags written", snap.Sessions)
+	}
+
+	h.setObserved(observed(nil))
+	h.tick()
+	raw, err := os.ReadFile(h.path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(raw), "resume_flags") || !strings.Contains(string(raw), `"argv"`) {
+		t.Fatalf("file = %s, want argv kept and no resume_flags key", raw)
+	}
+}
+
+func TestRecorderDoesNotRewriteForEmptyResumeFlags(t *testing.T) {
+	observed := func(flags []string) []Observed {
+		return []Observed{{Order: 0, Cwd: "/a", Agent: "claude", Argv: claudeArgv(recUUID), ResumeSource: "hook:claude", Flags: flags}}
+	}
+	h := newRecorderHarness(t, observed(nil))
+	h.tick()
+	before := h.modTime()
+
+	h.setObserved(observed([]string{}))
+	h.clock.Advance(time.Minute)
+	h.tick()
+
+	if got := h.modTime(); !got.Equal(before) {
+		t.Fatalf("snapshot was rewritten at %v (was %v) for empty flags", got, before)
+	}
+}

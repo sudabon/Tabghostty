@@ -166,9 +166,14 @@ A configuration update through `PATCH /api/config` SHALL be rejected with `400`,
 
 ### Requirement: Kept resume flags stay private
 
-No session listing, frame, or API response SHALL contain a kept flag or its value. Logs about reading process arguments, about kept flags, or about restoring them SHALL contain at most the names of allow-listed flags and SHALL NOT contain any flag value or any other element of the arguments read.
+No session listing, frame, or API response SHALL carry a hook record's kept flags, their values, or any part of the process arguments or environment read for them; of the resume records, a listing carries only `resumable`, as "Resume record contents stay private" describes. This requirement SHALL NOT change a session's `command` in the listings, which carries the command line the shell reported when the command started, and so may show the flags the user typed. Logs about reading process arguments, about kept flags, or about restoring them SHALL contain at most the names of allow-listed flags and SHALL NOT contain any flag value or any other element of the arguments read.
 
 #### Scenario: Listing and log
 
-- **WHEN** a session's hook record carries the kept flags `--add-dir /Users/me/secret-project`
+- **WHEN** a session's hook record carries the kept flags `--add-dir /Users/me/secret-project`, and the session's shell has reported no command line holding that path
 - **THEN** the session listings and the daemon's log do not contain `/Users/me/secret-project`
+
+#### Scenario: Command line typed in the shell
+
+- **WHEN** a user typed `claude --model sonnet` in a tab whose shell reports command lines, and the session's hook record carries the kept flags `--model sonnet`
+- **THEN** the session's `command` in the listings is `claude --model sonnet`, exactly as without this requirement, no other field of the listings carries `sonnet`, and the daemon's log does not contain `sonnet`

@@ -251,8 +251,27 @@ Command-,（またはサイドバーの「設定」）で設定画面を開き�
 - **Claude Code**: `hooks print claude` の `SessionStart`（「エージェント通知フックの設定」）が、会話の ID を届けます。
   - 復元では、記録したコマンドを 1 語ずつシングルクォートで囲んで打ちます（`'claude' '--resume' '<会話の ID>'`）。会話の ID が違えば、同じディレクトリのタブもすべて実行します。まったく同じコマンドを持つ 2 本目以降のタブは、入力行に置くだけにします。
   - Claude Code を終えてシェルのプロンプトに戻ると、1.5 秒後にそのタブの記録を消します。
-  - `restore.commands` で `claude` のコマンドを変えていても（`claude --continue --model opus` など）、信頼された会話の ID があればそちらを使います（フラグは引き継ぎません）。今までどおりのコマンドで戻すときは、`restore.trust_disabled` に `"claude"` を入れます。
+  - `restore.commands` で `claude` のコマンドを変えていても（`claude --continue --model opus` など）、信頼された会話の ID があればそちらを使います（`restore.commands` に書いたフラグは付きません。起動のときのフラグは、次の「起動のときのフラグ」で引き継ぎます）。今までどおりのコマンドで戻すときは、`restore.trust_disabled` に `"claude"` を入れます。
   - 記録するのは、エージェントとして検出されるタブ（claude・codex・cursor-agent と、`restore.commands` で足したもの）だけです。
+- **起動のときのフラグ（`restore.keep_flags`）**: SessionStart フックが会話を届けたとき、デーモンはそのタブのフォアグラウンドの `claude` の起動の引数を 1 回だけ読み（macOS の `sysctl`。環境変数は読みません）、許可したフラグだけを覚えます。復元では、会話のコマンドの後ろに付けて打ちます（`'claude' '--resume' '<会話の ID>' '--model' 'opus' '--permission-mode' 'plan'`）。フラグを付けずに起動していれば、今までどおり `'claude' '--resume' '<会話の ID>'` で戻ります。
+  - 既定で引き継ぐのは `--model`・`--permission-mode`・`--add-dir` とそれぞれの値です。
+  - `config.json` の `restore.keep_flags` に書くと、既定の並びを**置き換えます**（足すのではありません）。`[]` にすると何も引き継ぎません。キーが無いか `null` なら既定の並びです。設定画面にはありません（編集の手順は「既知の制約」の「設定の反映のタイミング」）。
+
+    ```json
+    {
+      "restore": {
+        "keep_flags": ["--model <value>", "--permission-mode <value>", "--add-dir <value>"]
+      }
+    }
+    ```
+
+  - 書き方は、値を取らないフラグは `"--name"`、値を 1 つ取るフラグは `"--name <value>"` です。名前は `--` に続く小文字の英字・数字・`-` で、64 文字までです。`--continue`・`--resume`・`--print`・`--session-id` と、短い形（`-m` など）は書けません。同じ名前を 2 回書くこともできません。正しくない項目は、デーモンの起動時にログに出して無視し、残りの項目は効きます（`PATCH /api/config` で送ったときは `400`）。
+  - `--dangerously-skip-permissions` と、同じ効果の `--permission-mode bypassPermissions` は、`restore.keep_flags` に `"--dangerously-skip-permissions"` を書いたときだけ引き継ぎます。**書くと、デーモンを起動し直したときに、権限の確認をしないエージェントが自動で動き出します。** 書いた後で外せば、次の復元から外れます（復元のときの `restore.keep_flags` で読み直します）。
+  - 引き継がないもの: `--continue`・`--resume`、プロンプトなどの位置引数、`--` より後ろ、`restore.keep_flags` に無いフラグ、会話の途中で（`/model` などで）変えた設定。値は 1〜256 バイトで、制御文字を含まず、`-` で始まらないものだけを引き継ぎます。会話のコマンドとつないだ 1 行が 512 文字を超えるなら、フラグは付けません。
+  - `--add-dir` は、1 回に 1 つの絶対パスで書いて起動します（`claude --add-dir /a --add-dir /b`）。`--add-dir /a /b` と書くと `/a` だけを引き継ぎます。相対パスは、復元したタブの作業ディレクトリから解かれます。
+  - `claude -p`／`--print` の実行は、再開の対象にしません（フックの報告を受け付けず、そのタブの記録と `resumable` は変わりません）。
+  - `npx claude` や `sudo claude` のように別のコマンドで包んで起動したときは、フラグを読めないので、フラグ無しで戻ります。
+  - 覚えたフラグの値は、セッションの一覧にもログにも出しません（ログに出すのはフラグの名前だけです）。ただし一覧の `command` には、シェルで打ったコマンド行（`claude --model sonnet` など）がこれまでどおり出ます。
 - **信頼ルール**: 届いたコマンドは、信頼ルールに語単位で完全に一致するときだけ受け付けます。ルールに無い引数が 1 つでもあれば受け付けません。受け付けるときと、復元するとき（その時点の設定で）の両方で確かめ、復元のときに一致しなければ、理由をログに出して今までのコマンドで戻します。
   - 組み込みのルールは `claude --resume <uuid>`、`codex resume <uuid>`、`pi --session <uuid>` の 3 つです。
   - `config.json` の `restore.trust` で足せます。設定画面にはありません（編集の手順は「既知の制約」の「設定の反映のタイミング」）。

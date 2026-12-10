@@ -25,6 +25,11 @@ type Record struct {
 	Source     string
 	OwnerPID   int // OSC 7577 records only
 	ReportedAt time.Time
+	// Flags are the kept flags of a hook record (KeepFlags), held apart from
+	// Argv and never matched against the trust rules; nil when there are
+	// none. OSC 7577 records never carry any. Tabghostty: resume-keep-flags
+	// design D4.
+	Flags []string
 
 	// seq orders acceptance; the session's record is the one with the
 	// highest seq still held, so two records accepted in the same instant
@@ -64,7 +69,7 @@ func (s *Store) HasHook() bool {
 }
 
 // Current returns the session's resume record: the most recently accepted
-// record it still holds. The returned Argv is a copy.
+// record it still holds. The returned Argv and Flags are copies.
 func (s *Store) Current() (Record, bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -79,15 +84,21 @@ func (s *Store) Current() (Record, bool) {
 	}
 	out := *best
 	out.Argv = slices.Clone(best.Argv)
+	out.Flags = slices.Clone(best.Flags)
 	return out, true
 }
 
-// SetHook replaces the hook record.
-func (s *Store) SetHook(argv []string, cwd, source string, now time.Time) {
+// SetHook replaces the hook record. flags are its kept flags; an empty list
+// is held as none.
+func (s *Store) SetHook(argv, flags []string, cwd, source string, now time.Time) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.seq++
-	s.hook = &Record{Argv: slices.Clone(argv), Cwd: cwd, Source: source, ReportedAt: now, seq: s.seq}
+	var kept []string
+	if len(flags) > 0 {
+		kept = slices.Clone(flags)
+	}
+	s.hook = &Record{Argv: slices.Clone(argv), Cwd: cwd, Source: source, ReportedAt: now, Flags: kept, seq: s.seq}
 }
 
 // ClearHook removes the hook record and reports whether there was one.

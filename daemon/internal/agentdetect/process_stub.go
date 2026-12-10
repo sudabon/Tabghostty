@@ -23,6 +23,12 @@ func (s SessionInspector) Inspect() ForegroundInfo {
 	return ForegroundInfo{Failed: true}
 }
 
+// ForegroundPID is unsupported on this platform. Tabghostty:
+// resume-keep-flags.
+func ForegroundPID(pty PTYConn) (int, error) {
+	return 0, errors.ErrUnsupported
+}
+
 // ParentPID is unsupported on this platform. Tabghostty:
 // add-precise-agent-resume.
 func ParentPID(pid int) (int, error) {

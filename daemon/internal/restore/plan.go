@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"sort"
+	"strings"
 	"time"
 
 	"github.com/sudabon/webtabinal/internal/config"
@@ -35,6 +36,16 @@ type PlanItem struct {
 	// ArgvRejected says why the entry's recorded argv was not used; it never
 	// quotes the argv.
 	ArgvRejected string
+	// KeptFlags names, without their values, the kept flags typed after the
+	// recorded argv. DroppedFlags is how many elements of the entry's
+	// resume_flags were not typed, and DroppedFlagNames the known flag names
+	// among them (see knownFlagNames); FlagsTooLong is whether every flag was
+	// dropped because the line would be too long. None of them ever holds a
+	// value. Tabghostty: resume-keep-flags design D6.
+	KeptFlags        []string
+	DroppedFlags     int
+	DroppedFlagNames []string
+	FlagsTooLong     bool
 }
 
 // Skip records an entry the daemon will not restore, with why.
@@ -63,6 +74,10 @@ type PlanOpts struct {
 	// real system.
 	FileExists func(string) bool
 	HomeDir    func() (string, error)
+	// KeepFlags is the allow list from the restore.keep_flags in force; an
+	// entry's resume_flags are examined with it again before they are typed.
+	// Nil types no flag. Tabghostty: resume-keep-flags design D6.
+	KeepFlags resume.Allow
 }
 
 // BuildPlan decides what to restore from a snapshot. Entries are taken in
@@ -142,13 +157,16 @@ func BuildPlan(snap Snapshot, cfg config.RestoreConfig, opts PlanOpts) Plan {
 				if _, err := opts.Trust.Match(entry.Argv, entry.Cwd, trustEnv); err == nil {
 					item.Command = resume.Join(entry.Argv)
 					item.FromArgv = true
+					addKeptFlags(&item, entry, opts.KeepFlags)
 				} else {
 					item.ArgvRejected = err.Error()
 				}
 			}
 			taken, key := autorunTaken, entry.Agent+"\x00"+entry.Cwd
 			if item.FromArgv {
-				taken, key = argvTaken, item.Command
+				// The argv alone is the key: the same conversation is the
+				// same whatever flags it carries (design A16).
+				taken, key = argvTaken, resume.Join(entry.Argv)
 			}
 			item.Autorun = !taken[key]
 			taken[key] = true
@@ -181,6 +199,76 @@ func BuildPlan(snap Snapshot, cfg config.RestoreConfig, opts PlanOpts) Plan {
 		}
 	}
 	return plan
+}
+
+// hookClaudeResumeSource is the only resume source whose entries carry kept
+// flags. Tabghostty: resume-keep-flags.
+const hookClaudeResumeSource = "hook:claude"
+
+// addKeptFlags types after an item's recorded argv the entry's resume_flags
+// that remain under allow, the restore.keep_flags in force, as long as the
+// line stays within the limit. Only an item restored from its argv whose
+// entry came from a Claude Code hook gets flags (design D6, A12, A14, A15).
+func addKeptFlags(item *PlanItem, entry Entry, allow resume.Allow) {
+	if entry.ResumeSource != hookClaudeResumeSource || len(entry.ResumeFlags) == 0 {
+		return
+	}
+	flags := resume.KeepFlags(entry.ResumeFlags, allow)
+	if len(flags) > 0 && !resume.FitsLine(entry.Argv, flags) {
+		item.FlagsTooLong = true
+		flags = nil
+	}
+	item.DroppedFlags = len(entry.ResumeFlags) - len(flags)
+	item.DroppedFlagNames = droppedFlagNames(entry.ResumeFlags, flags, allow)
+	if len(flags) == 0 {
+		return
+	}
+	line := make([]string, 0, len(entry.Argv)+len(flags))
+	item.Command = resume.Join(append(append(line, entry.Argv...), flags...))
+	item.KeptFlags = resume.FlagNames(flags)
+}
+
+// droppedFlagNames returns, in order, each known flag name in recorded that
+// kept leaves out, once. Any other element, a value or a hand-written word,
+// is only counted.
+func droppedFlagNames(recorded, kept []string, allow resume.Allow) []string {
+	keptNames := make(map[string]int, len(kept))
+	for _, name := range resume.FlagNames(kept) {
+		keptNames[name]++
+	}
+	var names []string
+	seen := map[string]bool{}
+	for _, el := range recorded {
+		name, _, _ := strings.Cut(el, "=")
+		if !knownFlagName(name, allow) {
+			continue
+		}
+		if keptNames[name] > 0 {
+			keptNames[name]--
+			continue
+		}
+		if !seen[name] {
+			seen[name] = true
+			names = append(names, name)
+		}
+	}
+	return names
+}
+
+// knownFlagName reports whether a dropped element may be named in the log: a
+// flag the allow list in force lists, one the default allow list lists, or
+// --dangerously-skip-permissions, whose opt-in a user may withdraw. They are
+// fixed names from the configuration or this code, never recorded data.
+func knownFlagName(name string, allow resume.Allow) bool {
+	if _, ok := allow[name]; ok || name == "--dangerously-skip-permissions" {
+		return true
+	}
+	for _, entry := range config.DefaultKeepFlags() {
+		if def, _, _ := strings.Cut(entry, " "); def == name {
+			return true
+		}
+	}
+	return false
 }
 
 // placeable checks what agent and shell entries share: the recorded directory

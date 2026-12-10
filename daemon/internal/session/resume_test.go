@@ -130,7 +130,7 @@ func TestResumeInfoListsOnlyTheFlag(t *testing.T) {
 		t.Fatalf("listing %s, want resumable:false", data)
 	}
 
-	s.Resume().SetHook([]string{"claude", "--resume", resumeUUID2}, "/Users/me/proj", "hook:claude", time.Now())
+	s.Resume().SetHook([]string{"claude", "--resume", resumeUUID2}, nil, "/Users/me/proj", "hook:claude", time.Now())
 	s.Resume().Apply(resume.Result{Outcome: resume.Accept, PID: 4242, Time: time.Now().Unix(),
 		Argv: []string{"pi", "--session", resumeUUID}, Cwd: "/Users/me/secret-dir"}, time.Now())
 
@@ -158,7 +158,7 @@ func TestResumeRecordReturnsTheLatestCopy(t *testing.T) {
 	if _, ok := m.ResumeRecord("missing"); ok {
 		t.Fatal("a missing session has a record")
 	}
-	s.Resume().SetHook([]string{"claude", "--resume", resumeUUID2}, "/Users/me/proj", "hook:claude", time.Now())
+	s.Resume().SetHook([]string{"claude", "--resume", resumeUUID2}, nil, "/Users/me/proj", "hook:claude", time.Now())
 	r, ok := m.ResumeRecord(s.ID)
 	if !ok || r.Source != "hook:claude" || strings.Join(r.Argv, " ") != "claude --resume "+resumeUUID2 {
 		t.Fatalf("ResumeRecord = %+v, %v", r, ok)

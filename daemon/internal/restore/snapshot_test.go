@@ -387,3 +387,120 @@ func TestLoadReadsAVersion2EntryWithoutKindAsAgent(t *testing.T) {
 		t.Fatalf("sessions = %+v, want one entry of kind %q", snap.Sessions, KindAgent)
 	}
 }
+
+// Tabghostty: resume-keep-flags — session-restore「Recording kept resume
+// flags」(design D6).
+
+func TestSnapshotRoundTripsResumeFlags(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "restore.json")
+	want := Entry{
+		Order: 0, Cwd: "/Users/me/proj", Agent: "claude", Kind: KindAgent, SeenAt: time.Now(),
+		Argv:         []string{"claude", "--resume", "0f1c2d3e-0000-4000-8000-000000000001"},
+		ResumeSource: "hook:claude",
+		ResumeFlags:  []string{"--model", "opus", "--add-dir", "/Users/me/my proj"},
+	}
+	if err := Save(path, Snapshot{Sessions: []Entry{want}}); err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(data), `"resume_flags": [`) {
+		t.Fatalf("file has no resume_flags:\n%s", data)
+	}
+	snap, err := Load(path)
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if len(snap.Sessions) != 1 || !reflect.DeepEqual(snap.Sessions[0].ResumeFlags, want.ResumeFlags) {
+		t.Fatalf("sessions = %+v, want resume_flags %q back", snap.Sessions, want.ResumeFlags)
+	}
+}
+
+func TestSnapshotLeavesEmptyResumeFlagsOut(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "restore.json")
+	entries := []Entry{
+		{Order: 0, Cwd: "/a", Agent: "claude", Kind: KindAgent, SeenAt: time.Now(),
+			Argv: []string{"claude", "--resume", "0f1c2d3e-0000-4000-8000-000000000001"}, ResumeSource: "hook:claude"},
+		{Order: 1, Cwd: "/b", Agent: "claude", Kind: KindAgent, SeenAt: time.Now(),
+			Argv: []string{"claude", "--resume", "0f1c2d3e-0000-4000-8000-000000000002"}, ResumeSource: "hook:claude", ResumeFlags: []string{}},
+	}
+	if err := Save(path, Snapshot{Sessions: entries}); err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(data), "resume_flags") {
+		t.Fatalf("file has resume_flags for an empty value:\n%s", data)
+	}
+}
+
+func TestSnapshotVersion1DropsResumeFlags(t *testing.T) {
+	path := writeRaw(t, `{"version":1,"sessions":[{"order":0,"cwd":"/a","agent":"claude","seen_at":"2026-08-19T10:30:00Z",
+	  "argv":["claude","--resume","0f1c2d3e-0000-4000-8000-000000000001"],"resume_source":"hook:claude",
+	  "resume_flags":["--model","opus"]}]}`)
+
+	snap, err := Load(path)
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if len(snap.Sessions) != 1 || snap.Sessions[0].ResumeFlags != nil {
+		t.Fatalf("sessions = %+v, want resume_flags dropped from a version 1 entry", snap.Sessions)
+	}
+}
+
+func TestSnapshotVersion2ReadsResumeFlags(t *testing.T) {
+	path := writeRaw(t, `{"version":2,"sessions":[{"order":0,"cwd":"/a","agent":"claude","kind":"agent","seen_at":"2026-08-19T10:30:00Z",
+	  "argv":["claude","--resume","0f1c2d3e-0000-4000-8000-000000000001"],"resume_source":"hook:claude",
+	  "resume_flags":["--model","opus"]}]}`)
+
+	snap, err := Load(path)
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if len(snap.Sessions) != 1 || !reflect.DeepEqual(snap.Sessions[0].ResumeFlags, []string{"--model", "opus"}) {
+		t.Fatalf("sessions = %+v, want resume_flags read", snap.Sessions)
+	}
+}
+
+// A daemon with this change reverted has an Entry without ResumeFlags (the
+// shape of restore-snapshot-v2 and add-precise-agent-resume). It must read a
+// version 2 file that has resume_flags without an error and with argv intact,
+// as Load's json.Unmarshal ignores unknown keys (design D7, tasks 7.4).
+func TestSnapshotWithResumeFlagsReadsWithoutTheField(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "restore.json")
+	argv := []string{"claude", "--resume", "0f1c2d3e-0000-4000-8000-000000000001"}
+	if err := Save(path, Snapshot{Sessions: []Entry{{
+		Order: 0, Cwd: "/a", Agent: "claude", Kind: KindAgent, SeenAt: time.Now(),
+		Argv: argv, ResumeSource: "hook:claude", ResumeFlags: []string{"--model", "opus"},
+	}}}); err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var old struct {
+		Version  int `json:"version"`
+		Sessions []struct {
+			Order              int       `json:"order"`
+			Cwd                string    `json:"cwd"`
+			Memo               string    `json:"memo"`
+			Agent              string    `json:"agent"`
+			SeenAt             time.Time `json:"seen_at"`
+			Kind               string    `json:"kind,omitempty"`
+			Argv               []string  `json:"argv,omitempty"`
+			ResumeSource       string    `json:"resume_source,omitempty"`
+			NotificationsMuted bool      `json:"notifications_muted,omitempty"`
+		} `json:"sessions"`
+	}
+	if err := json.Unmarshal(data, &old); err != nil {
+		t.Fatalf("an Entry without ResumeFlags fails to read the file: %v", err)
+	}
+	if old.Version != 2 || len(old.Sessions) != 1 || !reflect.DeepEqual(old.Sessions[0].Argv, argv) || old.Sessions[0].ResumeSource != "hook:claude" {
+		t.Fatalf("read %+v, want version 2 with argv %q", old, argv)
+	}
+}

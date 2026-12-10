@@ -28,8 +28,8 @@ func current(t *testing.T, s *Store) string {
 
 func TestRecordHookReplacesHook(t *testing.T) {
 	s := NewStore()
-	s.SetHook([]string{"claude", "--resume", uuidA}, "/Users/me/proj", "hook:claude", t0)
-	s.SetHook([]string{"claude", "--resume", uuidB}, "/Users/me/proj", "hook:claude", t0)
+	s.SetHook([]string{"claude", "--resume", uuidA}, nil, "/Users/me/proj", "hook:claude", t0)
+	s.SetHook([]string{"claude", "--resume", uuidB}, nil, "/Users/me/proj", "hook:claude", t0)
 
 	r, ok := s.Current()
 	if !ok || r.Source != "hook:claude" || r.Argv[2] != uuidB || r.Cwd != "/Users/me/proj" {
@@ -59,7 +59,7 @@ func TestRecordPIDReplacesSamePID(t *testing.T) {
 
 func TestRecordLatestWinsAndEarlierTakesOver(t *testing.T) {
 	s := NewStore()
-	s.SetHook([]string{"claude", "--resume", uuidA}, "/Users/me/proj", "hook:claude", t0)
+	s.SetHook([]string{"claude", "--resume", uuidA}, nil, "/Users/me/proj", "hook:claude", t0)
 	s.Apply(accept(4242, testTime, "pi", "--session", uuidB), t0)
 
 	if got := current(t, s); got != "pi --session "+uuidB {
@@ -79,7 +79,7 @@ func TestRecordLatestIsByAcceptanceOrder(t *testing.T) {
 	if got := current(t, s); got != "pi --session "+uuidB {
 		t.Fatalf("current = %q, want the record accepted last", got)
 	}
-	s.SetHook([]string{"claude", "--resume", uuidA}, "/x", "hook:claude", t0)
+	s.SetHook([]string{"claude", "--resume", uuidA}, nil, "/x", "hook:claude", t0)
 	s.Apply(Result{Outcome: RejectOwner, PID: 4242, Time: testTime}, t0)
 	if got := current(t, s); got != "claude --resume "+uuidA {
 		t.Fatalf("current = %q, want the hook record", got)
@@ -109,7 +109,7 @@ func TestRecordClearKeepsOtherPIDs(t *testing.T) {
 
 func TestRecordRejectOwnerKeepsLastTime(t *testing.T) {
 	s := NewStore()
-	s.SetHook([]string{"claude", "--resume", uuidA}, "/x", "hook:claude", t0)
+	s.SetHook([]string{"claude", "--resume", uuidA}, nil, "/x", "hook:claude", t0)
 	s.Apply(accept(4242, testTime, "pi", "--session", uuidA), t0)
 	s.Apply(accept(5151, testTime, "pi", "--session", uuidB), t0)
 	s.Apply(Result{Outcome: RejectOwner, PID: 4242, Time: testTime + 10}, t0)
@@ -201,10 +201,51 @@ func TestRecordSlotLimitDropsOldest(t *testing.T) {
 
 func TestRecordCurrentIsACopy(t *testing.T) {
 	s := NewStore()
-	s.SetHook([]string{"claude", "--resume", uuidA}, "/x", "hook:claude", t0)
+	s.SetHook([]string{"claude", "--resume", uuidA}, nil, "/x", "hook:claude", t0)
 	r, _ := s.Current()
 	r.Argv[0] = "tampered"
 	if got := current(t, s); got != "claude --resume "+uuidA {
 		t.Fatalf("current = %q, want the caller's write not to reach the store", got)
+	}
+}
+
+// Tabghostty: resume-keep-flags task 5.1 — the hook record's kept flags.
+
+func TestRecordHookFlagsAreCopies(t *testing.T) {
+	s := NewStore()
+	flags := []string{"--model", "opus"}
+	s.SetHook([]string{"claude", "--resume", uuidA}, flags, "/x", "hook:claude", t0)
+	flags[1] = "tampered"
+
+	r, ok := s.Current()
+	if !ok || strings.Join(r.Flags, " ") != "--model opus" {
+		t.Fatalf("Current().Flags = %q, want the flags as accepted", r.Flags)
+	}
+	r.Flags[1] = "tampered"
+	if again, _ := s.Current(); strings.Join(again.Flags, " ") != "--model opus" {
+		t.Fatalf("Current().Flags = %q, want the caller's write not to reach the store", again.Flags)
+	}
+}
+
+func TestRecordHookWithoutFlags(t *testing.T) {
+	s := NewStore()
+	s.SetHook([]string{"claude", "--resume", uuidA}, nil, "/x", "hook:claude", t0)
+	if r, _ := s.Current(); r.Flags != nil {
+		t.Fatalf("Current().Flags = %#v, want nil", r.Flags)
+	}
+	s.SetHook([]string{"claude", "--resume", uuidA}, []string{}, "/x", "hook:claude", t0)
+	if r, _ := s.Current(); r.Flags != nil {
+		t.Fatalf("Current().Flags = %#v, want an empty list kept as nil", r.Flags)
+	}
+}
+
+func TestRecordOSC7577HasNoFlags(t *testing.T) {
+	s := NewStore()
+	s.SetHook([]string{"claude", "--resume", uuidA}, []string{"--model", "opus"}, "/x", "hook:claude", t0)
+	s.Apply(accept(4242, testTime, "pi", "--session", uuidB), t0)
+
+	r, _ := s.Current()
+	if r.Source != SourceOSC7577 || r.Flags != nil {
+		t.Fatalf("Current = %+v, want the OSC 7577 record with no flags", r)
 	}
 }

@@ -497,18 +497,20 @@ func TestObservedFromCarriesTheRecorderFields(t *testing.T) {
 		{ID: "d", Order: 3, Cwd: "/d", Agent: "claude", State: session.StateRunning},
 	}
 	argv := []string{"claude", "--resume", "0f1c2d3e-0000-4000-8000-000000000001"}
+	flags := []string{"--model", "opus"}
 	records := map[string]resume.Record{
-		"a": {Argv: argv, Cwd: "/elsewhere", Source: "hook:claude"},
+		"a": {Argv: argv, Cwd: "/elsewhere", Source: "hook:claude", Flags: flags},
+		"d": {Argv: argv, Cwd: "/d", Source: "hook:claude"},
 	}
 	lookup := func(id string) (resume.Record, bool) { r, ok := records[id]; return r, ok }
 
 	got := observedFrom(list, lookup)
 
 	want := []restore.Observed{
-		{Order: 0, Cwd: "/a", Memo: "memo", Agent: "claude", NotificationsMuted: true, Argv: argv, ResumeSource: "hook:claude"},
+		{Order: 0, Cwd: "/a", Memo: "memo", Agent: "claude", NotificationsMuted: true, Argv: argv, ResumeSource: "hook:claude", Flags: flags},
 		{Order: 1, Cwd: "/b"},
 		{Order: 2, Cwd: "/c", Exited: true},
-		{Order: 3, Cwd: "/d", Agent: "claude"},
+		{Order: 3, Cwd: "/d", Agent: "claude", Argv: argv, ResumeSource: "hook:claude"},
 	}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("observed = %+v, want %+v", got, want)
@@ -809,5 +811,222 @@ func TestRunRestoreRoundTripsARecordedConversation(t *testing.T) {
 	want := "'claude' '--resume' '" + runUUID + "'\n|'claude' '--resume' '" + runUUID2 + "'\n"
 	if got := strings.Join(second.sent, "|"); got != want {
 		t.Fatalf("sent = %q, want %q", got, want)
+	}
+}
+
+// Tabghostty: resume-keep-flags — session-restore「Restoring with kept resume
+// flags」and the version skew of design D7.
+
+func claudeFlagsEntry(order int, cwd, id string, flags ...string) restore.Entry {
+	e := claudeEntry(order, cwd, id)
+	e.ResumeFlags = flags
+	return e
+}
+
+func keepFlagsConfig() config.RestoreConfig {
+	cfg := restoreConfig()
+	cfg.KeepFlags = config.DefaultKeepFlags()
+	return cfg
+}
+
+func TestRunRestoreTypesKeptFlags(t *testing.T) {
+	dir := t.TempDir()
+	proj := makeDirs(t, dir, "proj")[0]
+	path := writeSnapshot(t, dir, claudeFlagsEntry(0, proj, runUUID, "--model", "opus"))
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(raw), `"version": 2`) || !strings.Contains(string(raw), `"resume_flags"`) {
+		t.Fatalf("snapshot = %s, want a version 2 entry with resume_flags", raw)
+	}
+	mgr := &fakeManager{}
+	logger, logs := testLogger()
+
+	runRestore(mgr, keepFlagsConfig(), path, logger)
+
+	if want := "'claude' '--resume' '" + runUUID + "' '--model' 'opus'\n"; len(mgr.sent) != 1 || mgr.sent[0] != want {
+		t.Fatalf("sent = %q, want %q", mgr.sent, want)
+	}
+	out := logs.String()
+	if strings.Contains(out, runUUID) || strings.Contains(out, "opus") {
+		t.Fatalf("log shows the recorded command or a flag value:\n%s", out)
+	}
+	if !strings.Contains(out, "claude at "+proj+" runs its recorded resume command") || !strings.Contains(out, "--model") {
+		t.Fatalf("log = %q, want the agent, the directory and the kept flag name", out)
+	}
+}
+
+func TestRunRestoreLogsDroppedFlags(t *testing.T) {
+	dir := t.TempDir()
+	proj := makeDirs(t, dir, "proj")[0]
+	path := writeSnapshot(t, dir, claudeFlagsEntry(0, proj, runUUID,
+		"--dangerously-skip-permissions", "--model", "opus", "--resume", runUUID2, "/tmp/run.sh"))
+	mgr := &fakeManager{}
+	logger, logs := testLogger()
+
+	runRestore(mgr, keepFlagsConfig(), path, logger)
+
+	if want := "'claude' '--resume' '" + runUUID + "' '--model' 'opus'\n"; len(mgr.sent) != 1 || mgr.sent[0] != want {
+		t.Fatalf("sent = %q, want %q", mgr.sent, want)
+	}
+	out := logs.String()
+	if !strings.Contains(out, "dropped 4 recorded flag element(s)") || !strings.Contains(out, "--dangerously-skip-permissions") {
+		t.Fatalf("log = %q, want the dropped count and the flag name", out)
+	}
+	for _, secret := range []string{runUUID, runUUID2, "opus", "run.sh"} {
+		if strings.Contains(out, secret) {
+			t.Fatalf("log holds %q:\n%s", secret, out)
+		}
+	}
+}
+
+// Version 1, and version 2 from before resume_flags, restore exactly as
+// add-precise-agent-resume did (design D7, tasks 7.1).
+func TestRunRestoreWithoutResumeFlagsIsUnchanged(t *testing.T) {
+	dir := t.TempDir()
+	proj := makeDirs(t, dir, "proj")[0]
+	v1 := filepath.Join(dir, "v1.json")
+	raw := fmt.Sprintf(`{"version":1,"updated_at":%q,"sessions":[{"order":0,"cwd":%q,"memo":"","agent":"claude","seen_at":%q,
+	  "argv":["claude","--resume",%q],"resume_flags":["--model","opus"]}]}`,
+		time.Now().UTC().Format(time.RFC3339), proj, time.Now().UTC().Format(time.RFC3339), runUUID)
+	if err := os.WriteFile(v1, []byte(raw), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	v2 := filepath.Join(dir, "v2.json")
+	raw = fmt.Sprintf(`{"version":2,"updated_at":%q,"sessions":[{"order":0,"cwd":%q,"memo":"","agent":"claude","kind":"agent","seen_at":%q,
+	  "argv":["claude","--resume",%q],"resume_source":"hook:claude"}]}`,
+		time.Now().UTC().Format(time.RFC3339), proj, time.Now().UTC().Format(time.RFC3339), runUUID)
+	if err := os.WriteFile(v2, []byte(raw), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	for path, want := range map[string]string{
+		v1: "claude --continue\n",
+		v2: "'claude' '--resume' '" + runUUID + "'\n",
+	} {
+		mgr := &fakeManager{}
+		logger, _ := testLogger()
+		runRestore(mgr, keepFlagsConfig(), path, logger)
+		if len(mgr.sent) != 1 || mgr.sent[0] != want {
+			t.Fatalf("%s: sent = %q, want %q", filepath.Base(path), mgr.sent, want)
+		}
+	}
+}
+
+// A claude started without flags: the real manager, reading ["claude"] as
+// the foreground arguments, keeps no flags, the recorded entry has no
+// resume_flags key, and it comes back with the very line it did before this
+// change (tasks 7.2).
+func TestRunRestoreRecordWithoutFlagsRoundTrips(t *testing.T) {
+	mgr, path := liveRestoreEnv(t, `{}`)
+	mgr.SetForegroundArgvReader(func(*session.Session) ([]string, error) { return []string{"claude"}, nil })
+	proj := t.TempDir()
+	s, err := mgr.Create(proj)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := mgr.ReportHookResume(s.ID, session.HookResumeReport{
+		Agent: "claude", Argv: []string{"claude", "--resume", runUUID}, Cwd: proj, Source: "hook:claude",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	// The detector would name the agent; the listing here has no claude
+	// running, so the test names it.
+	list := mgr.List()
+	list[0].Agent = "claude"
+	if err := restore.Save(path, restore.Snapshot{Sessions: restore.Entries(observedFrom(list, mgr.ResumeRecord), nil, time.Now())}); err != nil {
+		t.Fatal(err)
+	}
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(raw), "resume_flags") || !strings.Contains(string(raw), `"argv"`) {
+		t.Fatalf("snapshot = %s, want argv and no resume_flags key", raw)
+	}
+
+	store, err := config.LoadOrCreate()
+	if err != nil {
+		t.Fatal(err)
+	}
+	second := &fakeManager{}
+	logger, _ := testLogger()
+	runRestore(second, store.Get().Restore, path, logger)
+	if want := "'claude' '--resume' '" + runUUID + "'\n"; len(second.sent) != 1 || second.sent[0] != want {
+		t.Fatalf("sent = %q, want %q", second.sent, want)
+	}
+}
+
+// A record taken by the recorder comes back with its kept flags.
+func TestRunRestoreRoundTripsKeptFlags(t *testing.T) {
+	dir := t.TempDir()
+	proj := makeDirs(t, dir, "proj")[0]
+	path := filepath.Join(dir, "restore.json")
+	cfg := keepFlagsConfig()
+
+	first := &fakeManager{live: []session.Info{{ID: "s0", Order: 0, Cwd: proj, Agent: "claude", State: session.StateRunning}}}
+	first.records = map[string]resume.Record{
+		"s0": {Argv: []string{"claude", "--resume", runUUID}, Source: "hook:claude", Flags: []string{"--model", "sonnet", "--permission-mode", "plan"}},
+	}
+	recordOnce(t, path, first, cfg)
+
+	second := &fakeManager{}
+	logger, _ := testLogger()
+	runRestore(second, cfg, path, logger)
+	want := "'claude' '--resume' '" + runUUID + "' '--model' 'sonnet' '--permission-mode' 'plan'\n"
+	if len(second.sent) != 1 || second.sent[0] != want {
+		t.Fatalf("sent = %q, want %q", second.sent, want)
+	}
+}
+
+// A config.json without restore.keep_flags gets the three default flags; an
+// explicit [] types none (tasks 7.3).
+func TestRunRestoreKeepFlagsFromConfigFile(t *testing.T) {
+	for name, tc := range map[string]struct {
+		config string
+		want   string
+	}{
+		"key absent": {`{"auth_token":"test"}`,
+			"'claude' '--resume' '" + runUUID + "' '--model' 'opus' '--permission-mode' 'plan' '--add-dir' '/Users/me/lib'\n"},
+		"empty list": {`{"auth_token":"test","restore":{"keep_flags":[]}}`,
+			"'claude' '--resume' '" + runUUID + "'\n"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			home := t.TempDir()
+			t.Setenv("HOME", home)
+			support := filepath.Join(home, "Library", "Application Support", "Tabghostty")
+			if err := os.MkdirAll(support, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(support, "config.json"), []byte(tc.config), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			store, err := config.LoadOrCreate()
+			if err != nil {
+				t.Fatal(err)
+			}
+			dir := t.TempDir()
+			proj := makeDirs(t, dir, "proj")[0]
+			path := writeSnapshot(t, dir, claudeFlagsEntry(0, proj, runUUID,
+				"--model", "opus", "--permission-mode", "plan", "--add-dir", "/Users/me/lib"))
+			mgr := &fakeManager{}
+			logger, _ := testLogger()
+
+			runRestore(mgr, store.Get().Restore, path, logger)
+
+			if len(mgr.sent) != 1 || mgr.sent[0] != tc.want {
+				t.Fatalf("sent = %q, want %q", mgr.sent, tc.want)
+			}
+		})
+	}
+}
+
+func TestKeepFlagProblemsAreLogged(t *testing.T) {
+	logger, logs := testLogger()
+	logKeepFlagProblems([]string{"--model <value>", "--continue"}, logger)
+	out := logs.String()
+	if !strings.Contains(out, "restore.keep_flags") || !strings.Contains(out, "--continue") || strings.Contains(out, "--model") {
+		t.Fatalf("log = %q, want only the invalid entry named", out)
 	}
 }
