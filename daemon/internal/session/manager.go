@@ -132,14 +132,23 @@ func (m *Manager) close() {
 	}
 }
 
+// List returns the visible sessions in tab order. The tabs, their order, and
+// each session's own fields are read under one hold of m.mu, so a listing is
+// never half old and half new; the agent state is added after m.mu is
+// released, because enrich takes m.mu again (currentEngine) and a second read
+// lock waits behind any writer waiting for the first one.
+// Tabghostty: fix-manager-list-deadlock design D1.
 func (m *Manager) List() []Info {
 	m.mu.RLock()
-	defer m.mu.RUnlock()
 	out := make([]Info, 0, len(m.order))
 	for _, id := range m.order {
 		if s, ok := m.sessions[id]; ok {
-			out = append(out, m.enrich(s.Info()))
+			out = append(out, s.Info())
 		}
+	}
+	m.mu.RUnlock()
+	for i := range out {
+		out[i] = m.enrich(out[i])
 	}
 	return out
 }
