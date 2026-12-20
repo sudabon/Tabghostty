@@ -204,6 +204,38 @@ import TerminalCore
         #expect(difference.largeFraction < 0.005, "大きく違うピクセルの割合 \(difference.largeFraction)")
     }
 
+    @Test func nerdIconsDrawInBothRenderers() async throws {
+        let icons = FontResolverTests.nerdIcons
+        // 1 文字ずつ空白で区切り、カーソルは次の行に退ける。
+        let controller = try await liveController(icons.joined(separator: " ") + "\r\n", palette: .dark)
+        let coreText = try await makeView(.coreText, controller: controller, palette: .dark)
+        let metal = try await makeView(.metal, controller: controller, palette: .dark)
+        let reference = try coreTextImage(coreText)
+        let candidate = try metalImage(metal)
+        Self.dump(reference, "nerd-coretext")
+        Self.dump(candidate, "nerd-metal")
+
+        for (view, image) in [(coreText, reference), (metal, candidate)] {
+            let rendered = TerminalViewRenderingTests.Rendered(image: image, metrics: view.metrics, background: Palette.dark.background)
+            for (index, text) in icons.enumerated() {
+                #expect(rendered.inked(col: index * 2, row: 0) > 0, "\(view.activeRenderer) \(text)")
+            }
+        }
+        let renderer = try #require(metal.renderer as? MetalRenderer)
+        #expect(renderer.cellBuffers.rows[0].glyphs.count == icons.count)
+        for text in icons {
+            let font = metal.fonts.fontForText(text, bold: false, italic: false)
+            let shaped = try #require(renderer.shape(text, font: font).first)
+            #expect(shaped.font == font)
+            #expect(shaped.glyph != 0)
+            let entry = renderer.atlas.entry(glyph: shaped.glyph, font: shaped.font, scale: metal.metrics.scale)
+            #expect(!entry.isEmpty && !entry.isColor)
+        }
+        let difference = compare(reference, candidate)
+        #expect(difference.meanPerChannel < 3)
+        #expect(difference.largeFraction < 0.005)
+    }
+
     @Test func selectionAndCursorMatchCoreText() async throws {
         let controller = try await liveController("hello world\r\nsecond line", palette: .dark)
         // 1 行目の 0〜4 列を選択する。

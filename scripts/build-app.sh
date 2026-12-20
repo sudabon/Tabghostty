@@ -55,6 +55,7 @@ STAGED_APP="$STAGING/$APP_NAME.app"
 mkdir -p "$STAGED_APP/Contents/MacOS" "$STAGED_APP/Contents/Resources"
 cp "$BIN_DIR/$APP_NAME" "$STAGED_APP/Contents/MacOS/$APP_NAME"
 cp "$DAEMON" "$STAGED_APP/Contents/MacOS/tabghostty-daemon"
+cp "$ROOT/Vendor/SymbolsNerdFontMono-Regular.ttf" "$ROOT/Vendor/SymbolsNerdFont-LICENSE" "$STAGED_APP/Contents/Resources/"
 chmod 755 "$STAGED_APP/Contents/MacOS/$APP_NAME" "$STAGED_APP/Contents/MacOS/tabghostty-daemon"
 [[ -f "$ICON_SOURCE" ]] || die "アイコンの元画像が見つかりません: $ICON_SOURCE"
 swift "$ROOT/scripts/generate-icon.swift" "$ICON_SOURCE" "$STAGED_APP/Contents/Resources/AppIcon.icns" >/dev/null \

@@ -1,0 +1,7 @@
+# scripts/fetch-nerd-font.sh が読む。更新時はリリースの SHA-256.txt で
+# NerdFontsSymbolsOnly.tar.xz を検証し、展開した Mono 版と LICENSE の SHA-256 も更新する。
+NERD_FONT_VERSION=3.5.1
+NERD_FONT_URL=https://github.com/ryanoasis/nerd-fonts/releases/download/v${NERD_FONT_VERSION}/NerdFontsSymbolsOnly.tar.xz
+NERD_FONT_ARCHIVE_SHA256=01172f37db8543edb102e5cb5c64101c9f4686630804d49b419aa07b23a69996
+NERD_FONT_SHA256=fe471e538392f51910faab985fa8e192a39dd3426125edd15b71b3680df0e749
+NERD_FONT_LICENSE_SHA256=84a7a98c82140fb12c37fe42b93805baa16024cb3e5acc599b7ffe612c55d847

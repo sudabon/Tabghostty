@@ -6,13 +6,17 @@ VENDOR_XCFRAMEWORK := Vendor/GhosttyVt.xcframework
 SWIFT_TESTING_PLUGIN_DIR := $(shell d="$$(dirname "$$(xcrun --find swift 2>/dev/null)")/../lib/swift/host/plugins/testing"; [ -d "$$d" ] && cd "$$d" && pwd)
 SWIFT_TEST_FLAGS := $(if $(SWIFT_TESTING_PLUGIN_DIR),-Xswiftc -plugin-path -Xswiftc $(SWIFT_TESTING_PLUGIN_DIR))
 
-.PHONY: deps build test test-tsan check-deps fixtures app install daemon daemon-test screens
+.PHONY: deps build test test-tsan check-deps check-libghostty fixtures app install daemon daemon-test screens
 
-## libghostty-vt を取得・検証して Vendor/ に置く
+## libghostty-vt と Symbols Nerd Font Mono を取得・検証して Vendor/ に置く
 deps:
 	bash scripts/fetch-libghostty.sh
+	bash scripts/fetch-nerd-font.sh
 
-check-deps:
+check-deps: check-libghostty
+	@bash scripts/fetch-nerd-font.sh --check
+
+check-libghostty:
 	@test -d $(VENDOR_XCFRAMEWORK) || { \
 		echo "libghostty-vt が見つかりません（$(VENDOR_XCFRAMEWORK)）。先に \`make deps\` を実行してください。" >&2; \
 		exit 1; }
@@ -55,16 +59,16 @@ DAEMON_GO_ENV := PKG_CONFIG=$(CURDIR)/daemon/scripts/pkg-config CGO_ENABLED=1 \
 	CGO_CFLAGS="-g -O2 -DTABGHOSTTY_LIBGHOSTTY_SHA256=$(LIBGHOSTTY_VERIFIED) -DTABGHOSTTY_LIBGHOSTTY_DIR=$(CURDIR)/$(VENDOR_XCFRAMEWORK)"
 
 ## 同梱するデーモンを daemon/ から ghostty タグでビルドする（daemon/bin/tabghostty-daemon）
-daemon: check-deps
+daemon: check-libghostty
 	find daemon/internal/static/dist -mindepth 1 ! -name .gitkeep -exec rm -rf {} +
 	cd daemon && $(DAEMON_GO_ENV) go build -tags ghostty -o bin/tabghostty-daemon ./cmd/webtabinal
 
 ## デーモンのテスト（既定のビルドと、ghostty タグに -race を付けたビルド）
-daemon-test: check-deps
+daemon-test: check-libghostty
 	cd daemon && go test ./...
 	cd daemon && $(DAEMON_GO_ENV) go test -race -tags ghostty ./...
 
 ## daemon/ のフィクスチャの最終画面（screen.txt と screen.meta.json）を作り直し、Tests/Fixtures/ に取り込む
-screens: check-deps
+screens: check-libghostty
 	cd daemon && $(DAEMON_GO_ENV) go test -count=1 -tags ghostty ./internal/agentdetect -run TestFixtureReferenceScreens -update-screens
 	bash scripts/sync-fixtures.sh

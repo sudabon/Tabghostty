@@ -51,5 +51,10 @@ go.work.sum
 Vendor/*.xcframework
 Vendor/tmp/
 
+# Symbols Nerd Font Mono (scripts/fetch-nerd-font.sh で取得)
+Vendor/SymbolsNerdFontMono-Regular.ttf
+Vendor/SymbolsNerdFont-LICENSE
+Vendor/.tabghostty-nerd-font-verified
+
 # .app の出力先
 build/

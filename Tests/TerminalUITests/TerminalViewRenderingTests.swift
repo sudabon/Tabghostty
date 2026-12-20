@@ -6,7 +6,7 @@ import TerminalCore
 /// spec: terminal-rendering「Cell drawing」。ビューをオフスクリーンで描き、セルの位置にグリフが描かれることを確かめる。
 @MainActor
 @Suite struct TerminalViewRenderingTests {
-    private struct Rendered {
+    struct Rendered {
         let image: NSBitmapImageRep
         let metrics: CellMetrics
         let background: ColorRGB

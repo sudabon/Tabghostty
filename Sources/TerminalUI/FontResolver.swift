@@ -18,6 +18,7 @@ public final class FontResolver {
     public let bold: NSFont
     public let italic: NSFont
     public let boldItalic: NSFont
+    let symbolFont: CTFont?
 
     private var fallbackCache: [FallbackKey: CTFont] = [:]
 
@@ -27,8 +28,43 @@ public final class FontResolver {
         let italic: Bool
     }
 
-    public init(fontFamily: String, size: CGFloat) {
+    // CTFontDescriptor は Sendable 宣言がないが不変。OS に登録せず、記述子だけを一度読み込んで共有する。
+    nonisolated(unsafe) private static let bundledSymbolDescriptor: CTFontDescriptor? = {
+        let name = "SymbolsNerdFontMono-Regular"
+        if let url = Bundle.main.url(forResource: name, withExtension: "ttf") {
+            return symbolDescriptor(at: url)
+        }
+        if let path = ProcessInfo.processInfo.environment["TABGHOSTTY_NERD_FONT"],
+           !path.isEmpty, let descriptor = symbolDescriptor(at: URL(fileURLWithPath: path)) {
+            return descriptor
+        }
+        // swift run / swift test ではソースからリポジトリ直下の Vendor/ を探す。
+        let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+            .deletingLastPathComponent().deletingLastPathComponent()
+        return symbolDescriptor(at: root.appendingPathComponent("Vendor/\(name).ttf"))
+    }()
+
+    private static func symbolDescriptor(at url: URL) -> CTFontDescriptor? {
+        guard FileManager.default.fileExists(atPath: url.path),
+              let descriptors = CTFontManagerCreateFontDescriptorsFromURL(url as CFURL) as? [CTFontDescriptor] else {
+            return nil
+        }
+        return descriptors.first
+    }
+
+    public convenience init(fontFamily: String, size: CGFloat) {
+        self.init(fontFamily: fontFamily, size: size, symbolFontURL: nil)
+    }
+
+    /// テストではファイルが欠落した場合も再現できるよう、探索先を指定できる。
+    init(fontFamily: String, size: CGFloat, symbolFontURL: URL?) {
         self.size = size
+        let descriptor = if let symbolFontURL {
+            Self.symbolDescriptor(at: symbolFontURL)
+        } else {
+            Self.bundledSymbolDescriptor
+        }
+        symbolFont = descriptor.map { CTFontCreateWithFontDescriptor($0, size, nil) }
         let resolved = Self.resolve(fontFamily: fontFamily, size: size)
         familyName = resolved.family
         regular = resolved.font
@@ -82,18 +118,36 @@ public final class FontResolver {
         }
     }
 
-    /// `text` を描けるフォント。基本のフォントで描けなければ、システムのフォールバックを探す。
+    /// `text` を描けるフォント。基本のフォントにない文字は同梱フォントとシステムから探す。
     public func fontForText(_ text: String, bold isBold: Bool, italic isItalic: Bool) -> CTFont {
         let base = font(bold: isBold, italic: isItalic) as CTFont
         // ASCII は等幅フォントにあるとみなす（描画のたびに調べない）。
         guard !text.isEmpty, !text.utf8.allSatisfy({ $0 < 0x80 }) else { return base }
         let key = FallbackKey(text: text, bold: isBold, italic: isItalic)
         if let cached = fallbackCache[key] { return cached }
-        let resolved = Self.canRender(text, with: base)
-            ? base
-            : CTFontCreateForString(base, text as CFString, CFRange(location: 0, length: (text as NSString).length))
+        let resolved = resolveFont(for: text, base: base)
         fallbackCache[key] = resolved
         return resolved
+    }
+
+    private func resolveFont(for text: String, base: CTFont) -> CTFont {
+        if Self.canRender(text, with: base) { return base }
+
+        // Nerd Fonts が使う私用領域では、システムにある別の記号フォントより同梱版を優先する。
+        let isPrivateUse = text.unicodeScalars.contains {
+            (0xE000...0xF8FF).contains($0.value) || (0xF0000...0xFFFFD).contains($0.value)
+        }
+        if isPrivateUse, let symbolFont, Self.canRender(text, with: symbolFont) {
+            return symbolFont
+        }
+
+        let system = CTFontCreateForString(base, text as CFString, CFRange(location: 0, length: text.utf16.count))
+        // LastResort は未定義文字の代替表示にもグリフ番号を返す。
+        if !isPrivateUse, let symbolFont, Self.canRender(text, with: symbolFont),
+           CTFontCopyPostScriptName(system) as String == "LastResort" || !Self.canRender(text, with: system) {
+            return symbolFont
+        }
+        return system
     }
 
     /// フォントが `text` の文字すべてにグリフを持つか。

@@ -37,7 +37,7 @@ brew install minisign go
 ```bash
 git clone git@github.com:sudabon/Tabghostty.git
 cd Tabghostty
-make deps      # libghostty-vt を取得し、SHA-256 と署名を検証して Vendor/ に置く
+make deps      # libghostty-vt と Symbols Nerd Font Mono を取得・検証して Vendor/ に置く
 make install   # build/Tabghostty.app を作り、/Applications/Tabghostty.app に置く
 open /Applications/Tabghostty.app
 ```
@@ -52,7 +52,7 @@ open /Applications/Tabghostty.app
 ```bash
 cd Tabghostty
 git pull
-make deps      # scripts/libghostty.lock が変わったときだけ取得し直す（変わっていなければ何もしない）
+make deps      # 検証済みの依存ファイルは再ダウンロードしない
 make install   # 起動中の Tabghostty を終了し、/Applications/Tabghostty.app を置き換える
 open /Applications/Tabghostty.app
 ```
@@ -402,15 +402,15 @@ Sixel と iTerm2 inline image（OSC 1337 File）は、libghostty-vt が対応し
 ### セットアップとテスト
 
 ```bash
-make deps         # libghostty-vt 1.0.0 を取得し、SHA-256 と minisign 署名を検証して Vendor/ に置く
+make deps         # libghostty-vt と Symbols Nerd Font Mono を取得・検証して Vendor/ に置く
 make build        # 全ターゲットをビルドする
 make test         # Swift 側のテストを実行する（Swift Testing）
 make daemon-test  # Go デーモンのテスト（純 Go と -race -tags ghostty）を実行する
 ```
 
-- `make deps` は、`scripts/libghostty.lock` に記録したバージョンと SHA-256 で検証します。検証済みのものがすでに置かれていれば、何もしません。
+- `make deps` は、`scripts/libghostty.lock` と `scripts/nerd-font.lock` に記録したバージョンと SHA-256 で検証します。libghostty-vt は minisign 署名も検証します。
 - `make build` / `make test` を `make deps` より前に実行すると、「先に `make deps` を実行してください」と表示して止まります。
-- `Vendor/GhosttyVt.xcframework` は git 管理外です。
+- `Vendor/` に配置される XCFramework、フォント、ライセンス、検証スタンプは git 管理外です。
 - `make test-tsan` で、Thread Sanitizer 付きでテストを実行できます（端末への並行アクセスの検査）。
 
 ### アプリを作る（`make app` / `make install`）
@@ -430,6 +430,7 @@ TABGHOSTTY_INSTALL_DIR=~/Applications make install    # 置き換える先を変
   - 指定が無ければ、`make daemon` で `daemon/` を `ghostty` タグでビルドします（libghostty-vt を静的にリンクします）。ローカルに webtabinal や Node.js は不要です。
 - 同梱したデーモンの出どころは、`Info.plist` の `TabghosttyDaemonRevision` に記録され、About パネルに出ます（`tabghostty-<コミット>`。`daemon/` に未コミットの変更があれば `-dirty`。ビルド済みのデーモンを使ったときは `prebuilt`）。
 - アプリアイコンは、`Resources/icon.svg` から `scripts/generate-icon.swift` で作ります（`Contents/Resources/AppIcon.icns`）。アイコンを変えるときは、この SVG を差し替えます。
+- `Contents/Resources/` に Symbols Nerd Font Mono と MIT ライセンスを同梱します。設定したフォントにない Nerd Font アイコンを、macOS にフォントを登録せずに表示できます。
 - `make install` は、起動中の Tabghostty（`build/` から起動したものも含む）を終了してから置き換えます。デーモンには触れません。
 - バンドル ID は `com.tabghostty.app` で、WebTabinal.app（`com.webtabinal.app`）とは別のアプリとして同時に動かせます。
 - 署名は ad-hoc です。
@@ -449,6 +450,7 @@ TABGHOSTTY_DAEMON_PATH=daemon/bin/tabghostty-daemon swift run Tabghostty
 | 変数 | 値 | 内容 |
 |---|---|---|
 | `TABGHOSTTY_RENDERER` | `metal`（既定）/ `coretext` | 端末の描画の実装。Metal のシェーダーは起動時にコンパイルし（Xcode は不要）、終わるまでとコンパイルに失敗したときは Core Text で描きます。比較やデバッグには `coretext` を使います |
+| `TABGHOSTTY_NERD_FONT` | TTF のパス | 開発用のシンボルフォント。`.app` の同梱フォントがないときに、`Vendor/` より先に探します |
 | `TABGHOSTTY_LATENCY_LOG` | `1` | キーを押してから、そのエコーを画面に出すまでの時間をログに出します（50 回ごとに中央値・95 パーセンタイル・最大）。手順は [docs/performance.md](docs/performance.md) |
 | `TABGHOSTTY_DAEMON_PATH` | パス | `swift run` のときに起動するデーモン |
 | `TABGHOSTTY_INSTALL_DIR` | ディレクトリ | `make install` で置き換える先（既定は `/Applications`） |

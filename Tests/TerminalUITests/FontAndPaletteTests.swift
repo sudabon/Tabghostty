@@ -4,7 +4,12 @@ import TerminalCore
 @testable import TerminalUI
 
 /// spec: terminal-rendering「Font resolution from the configured font stack」「Cell drawing」。
+@MainActor
 @Suite struct FontResolverTests {
+    static let nerdIcons = [
+        "\u{E5FF}", "\u{E5FE}", "\u{E627}", "\u{EAF0}", "\u{F15B}", "\u{E0A0}", "\u{F0001}",
+    ]
+
     @Test func familyListIsTrimmedAndUnquoted() {
         #expect(FontResolver.parseFamilyList("Menlo, Monaco, 'Courier New', monospace") == ["Menlo", "Monaco", "Courier New", "monospace"])
         #expect(FontResolver.parseFamilyList(#"  "JetBrains Mono" ,, monospace "#) == ["JetBrains Mono", "monospace"])
@@ -51,9 +56,75 @@ import TerminalCore
         for text in ["日", "本", "語", "👨‍👩‍👧"] {
             let font = fonts.fontForText(text, bold: false, italic: false)
             #expect(CTFontCopyFamilyName(font) as String != "Menlo", "\(text)")
+            #expect(font == systemFallback(for: text, fonts: fonts))
             #expect(FontResolver.canRender(text, with: font), "\(text)")
             // 2 回目はキャッシュから返る。
             #expect(fonts.fontForText(text, bold: false, italic: false) == font)
+        }
+    }
+
+    private func systemFallback(for text: String, fonts: FontResolver) -> CTFont {
+        let range = CFRange(location: 0, length: text.utf16.count)
+        return CTFontCreateForString(fonts.regular, text as CFString, range)
+    }
+
+    // Scenario: Built-in Nerd Font fallback with default font
+    @Test(arguments: [14, 22])
+    func nerdIconsUseBundledFontAtCurrentSize(size: Int) throws {
+        let family = "Menlo, Monaco, 'Courier New', monospace"
+        let fonts = FontResolver(fontFamily: family, size: CGFloat(size))
+        let symbols = try #require(fonts.symbolFont)
+        #expect(CTFontCopyFamilyName(symbols) as String == "Symbols Nerd Font Mono")
+        #expect(CTFontGetSize(symbols) == CGFloat(size))
+        for text in Self.nerdIcons {
+            let font = fonts.fontForText(text, bold: false, italic: false)
+            #expect(font == symbols, "\(text)")
+            #expect(FontResolver.canRender(text, with: font), "\(text)")
+            #expect(fonts.fontForText(text, bold: true, italic: true) == symbols)
+        }
+    }
+
+    // Andale Mono と同梱フォントの両方に U+F004 がある。パッチ済みフォントのインストールは不要。
+    @Test func primaryPrivateUseGlyphWins() throws {
+        let fonts = FontResolver(fontFamily: "Andale Mono", size: 14)
+        let text = "\u{F004}"
+        let symbols = try #require(fonts.symbolFont)
+        try #require(FontResolver.canRender(text, with: symbols))
+        try #require(FontResolver.canRender(text, with: fonts.regular))
+        let primary = fonts.regular as CTFont
+        #expect(fonts.fontForText(text, bold: false, italic: false) == primary)
+    }
+
+    @Test func standardSymbolsPreferPrimaryAndSystemFonts() throws {
+        let fonts = FontResolver(fontFamily: "Menlo", size: 14)
+        let primary = fonts.regular as CTFont
+        #expect(fonts.fontForText("♥", bold: false, italic: false) == primary)
+        // Apple ロゴは PUA だが同梱フォントにはない。
+        let apple = "\u{F8FF}"
+        let fallback = systemFallback(for: apple, fonts: fonts)
+        #expect(fonts.fontForText(apple, bold: false, italic: false) == fallback)
+
+        // システムフォントが電源記号だけを持ち、円記号を持たない場合は同梱版で補う。
+        let symbols = try #require(fonts.symbolFont)
+        for text in ["\u{23FB}", "\u{23FB}\u{2B58}"] {
+            let system = systemFallback(for: text, fonts: fonts)
+            let resolved = fonts.fontForText(text, bold: false, italic: false)
+            let usable = CTFontCopyPostScriptName(system) as String != "LastResort"
+                && FontResolver.canRender(text, with: system)
+            #expect(resolved == (usable ? system : symbols))
+            #expect(FontResolver.canRender(text, with: resolved))
+        }
+    }
+
+    // Scenario: Missing bundled font degrades gracefully
+    @Test func missingSymbolFontKeepsSystemFallback() {
+        let missing = FileManager.default.temporaryDirectory
+            .appendingPathComponent("\(UUID()).ttf")
+        let fonts = FontResolver(fontFamily: "Menlo", size: 14, symbolFontURL: missing)
+        #expect(fonts.symbolFont == nil)
+        for text in Self.nerdIcons + ["日", "👨‍👩‍👧"] {
+            let fallback = systemFallback(for: text, fonts: fonts)
+            #expect(fonts.fontForText(text, bold: false, italic: false) == fallback)
         }
     }
 }
