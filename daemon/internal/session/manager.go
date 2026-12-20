@@ -6,6 +6,7 @@ import (
 	"log"
 	"os"
 	"os/exec"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -13,9 +14,11 @@ import (
 	"time"
 	"unsafe"
 
+	"github.com/google/uuid"
 	"github.com/sudabon/webtabinal/internal/agentdetect"
 	"github.com/sudabon/webtabinal/internal/config"
 	"github.com/sudabon/webtabinal/internal/osc"
+	"github.com/sudabon/webtabinal/internal/tabgroup"
 	"github.com/sudabon/webtabinal/internal/vtscreen"
 )
 
@@ -25,18 +28,21 @@ var (
 )
 
 type Manager struct {
-	mu       sync.RWMutex
-	sessions map[string]*Session
-	order    []string
-	cfg      *config.Store
-	logger   *log.Logger
-	onChange func()
-	onOutput func(*Session, []byte)
-	onEvent  func(*Session, osc.Event)
-	onExit   func(*Session)
-	onDrop   func(string)
-	stopFB   chan struct{}
-	engine   *agentdetect.Engine
+	mu         sync.RWMutex
+	sessions   map[string]*Session
+	order      []string
+	groups     []tabgroup.Definition
+	membership map[string]string
+	revision   string
+	cfg        *config.Store
+	logger     *log.Logger
+	onChange   func()
+	onOutput   func(*Session, []byte)
+	onEvent    func(*Session, osc.Event)
+	onExit     func(*Session)
+	onDrop     func(string)
+	stopFB     chan struct{}
+	engine     *agentdetect.Engine
 
 	// resumeSched runs the resume record grace periods; nil means real
 	// timers. resumeSub follows the engine's identity changes.
@@ -67,6 +73,7 @@ type Manager struct {
 func NewManager(cfg *config.Store, logger *log.Logger) *Manager {
 	m := &Manager{
 		sessions: make(map[string]*Session),
+		revision: uuid.NewString(),
 		cfg:      cfg,
 		logger:   logger,
 		stopFB:   make(chan struct{}),
@@ -139,6 +146,12 @@ func (m *Manager) close() {
 // lock waits behind any writer waiting for the first one.
 // Tabghostty: fix-manager-list-deadlock design D1.
 func (m *Manager) List() []Info {
+	list, _ := m.ListWithLayout()
+	return list
+}
+
+// ListWithLayout takes one snapshot of the listed sessions and their groups.
+func (m *Manager) ListWithLayout() ([]Info, Layout) {
 	m.mu.RLock()
 	out := make([]Info, 0, len(m.order))
 	for _, id := range m.order {
@@ -146,11 +159,12 @@ func (m *Manager) List() []Info {
 			out = append(out, s.Info())
 		}
 	}
+	layout := m.layoutLocked()
 	m.mu.RUnlock()
 	for i := range out {
 		out[i] = m.enrich(out[i])
 	}
-	return out
+	return out, layout
 }
 
 // SessionInfo returns the public snapshot including agent state.
@@ -232,21 +246,29 @@ func (m *Manager) StateSnapshot(id string, lines int, buffer vtscreen.BufferKind
 }
 
 func (m *Manager) Create(cwd string) (*Session, error) {
-	return m.create(cwd, "", nil, Size{})
+	return m.create(cwd, "", nil, Size{}, placement{})
 }
 
 // CreateWithMemo creates a session at cwd whose memo is already set when the
 // session list first announces it. memo must have passed ValidateMemo.
 // Tabghostty: add-automation-cli design D4 (POST /api/sessions with a memo).
 func (m *Manager) CreateWithMemo(cwd, memo string) (*Session, error) {
-	return m.create(cwd, memo, nil, Size{})
+	return m.create(cwd, memo, nil, Size{}, placement{})
+}
+
+// placement is applied before the first announcement, even when a closed
+// tab is recreated with a new session ID.
+type placement struct {
+	replace *Session
+	reopen  *closedEntry
+	muted   bool
 }
 
 // create starts a session at cwd. preamble is recorded as the start of its
 // output (CreateOpts.Preamble); nil for none. Tabghostty: restore-scrollback
 // design D5. size is the size to create it at; the zero Size leaves Create's
 // default. Tabghostty: restore-tab-size design D3.
-func (m *Manager) create(cwd, memo string, preamble []byte, size Size) (*Session, error) {
+func (m *Manager) create(cwd, memo string, preamble []byte, size Size, place placement) (*Session, error) {
 	cfg := m.cfg.Get()
 	if cwd == "" {
 		home, err := os.UserHomeDir()
@@ -306,11 +328,32 @@ func (m *Manager) create(cwd, memo string, preamble []byte, size Size) (*Session
 		}
 	}
 
+	// A rejected memo must not discard the mute on a restored tab.
+	if place.muted {
+		_ = s.Patch(nil, &place.muted)
+	}
 	m.openDetector(s)
 
 	m.mu.Lock()
+	pos := len(m.order)
+	var group string
+	if old := place.replace; old != nil {
+		// The user may have moved or closed the old tab while the shell started.
+		if m.sessions[old.ID] != old || m.hidden[old.ID] != nil {
+			m.mu.Unlock()
+			m.dropDetector(s.ID)
+			_ = s.Close()
+			return nil, ErrNotFound
+		}
+		pos = m.removeFromOrderLocked(old.ID)
+		group = m.takeGroupLocked(old.ID)
+		delete(m.sessions, old.ID)
+	} else if e := place.reopen; e != nil {
+		pos, group = e.Order, e.GroupID
+	}
 	m.sessions[s.ID] = s
-	m.order = append(m.order, s.ID)
+	m.order = slices.Insert(m.order, max(0, min(pos, len(m.order))), s.ID)
+	m.restoreGroupLocked(s.ID, group)
 	m.reindexLocked()
 	onChange := m.onChange
 	m.mu.Unlock()
@@ -352,32 +395,12 @@ func (m *Manager) Restart(id string) (*Session, error) {
 	if info.State != StateExited {
 		return nil, fmt.Errorf("session is not exited")
 	}
-	order := info.Order
-	cwd := info.Cwd
-	memo := info.Memo
-	muted := info.NotificationsMuted
-	ns, err := m.Create(cwd)
+	ns, err := m.create(info.Cwd, info.Memo, nil, Size{}, placement{replace: s, muted: info.NotificationsMuted})
 	if err != nil {
 		return nil, err
 	}
-	// Memo was already validated when stored on the old session.
-	_ = ns.Patch(&memo, &muted)
 	m.dropDetector(id)
 	_ = s.Close()
-
-	m.mu.Lock()
-	delete(m.sessions, id)
-	m.removeFromOrderLocked(id)
-	m.mu.Unlock()
-
-	m.mu.Lock()
-	// move new session to old order position
-	m.moveToLocked(ns.ID, order)
-	onChange := m.onChange
-	m.mu.Unlock()
-	if onChange != nil {
-		onChange()
-	}
 	return ns, nil
 }
 
@@ -415,6 +438,7 @@ func (m *Manager) remove(id string) error {
 	m.dropDetector(id)
 	m.mu.Lock()
 	delete(m.sessions, id)
+	m.takeGroupLocked(id)
 	m.removeFromOrderLocked(id)
 	m.reindexLocked()
 	onChange := m.onChange
@@ -427,30 +451,14 @@ func (m *Manager) remove(id string) error {
 
 func (m *Manager) Reorder(ids []string) error {
 	m.mu.Lock()
-	if len(ids) != len(m.order) {
+	if _, err := m.validateOrderLocked(ids); err != nil {
 		m.mu.Unlock()
-		return fmt.Errorf("id count mismatch")
+		return err
 	}
-	seen := map[string]bool{}
-	// Tabghostty: add-undo-close-tab. Only the listed sessions count, so a
-	// hidden session's ID is as unknown here as anywhere else.
-	visible := make(map[string]bool, len(m.order))
-	for _, id := range m.order {
-		visible[id] = true
+	if !slices.Equal(ids, m.order) {
+		m.order = slices.Clone(ids)
+		m.reindexLocked()
 	}
-	for _, id := range ids {
-		if _, ok := m.sessions[id]; !ok || !visible[id] {
-			m.mu.Unlock()
-			return fmt.Errorf("unknown session %s", id)
-		}
-		if seen[id] {
-			m.mu.Unlock()
-			return fmt.Errorf("duplicate id")
-		}
-		seen[id] = true
-	}
-	m.order = append([]string(nil), ids...)
-	m.reindexLocked()
 	onChange := m.onChange
 	m.mu.Unlock()
 	if onChange != nil {
@@ -459,7 +467,31 @@ func (m *Manager) Reorder(ids []string) error {
 	return nil
 }
 
+// Both reorder routes must name each visible session once. Membership must
+// follow the proposed order, so also return the new positions.
+func (m *Manager) validateOrderLocked(ids []string) (map[string]int, error) {
+	if len(ids) != len(m.order) {
+		return nil, fmt.Errorf("id count mismatch")
+	}
+	positions := make(map[string]int, len(ids))
+	for _, id := range m.order {
+		positions[id] = -1
+	}
+	for i, id := range ids {
+		pos, visible := positions[id]
+		if !visible || m.sessions[id] == nil {
+			return nil, fmt.Errorf("unknown session %s", id)
+		}
+		if pos != -1 {
+			return nil, fmt.Errorf("duplicate id")
+		}
+		positions[id] = i
+	}
+	return positions, nil
+}
+
 func (m *Manager) reindexLocked() {
+	m.revision = uuid.NewString()
 	for i, id := range m.order {
 		if s, ok := m.sessions[id]; ok {
 			s.mu.Lock()
@@ -479,18 +511,6 @@ func (m *Manager) removeFromOrderLocked(id string) int {
 		}
 	}
 	return -1
-}
-
-// moveToLocked moves the listed session id to position pos, or last when the
-// list is shorter, and renumbers the tabs. An id that is not listed is left
-// alone. Restart and reopening a closed tab share it (add-undo-close-tab D6).
-func (m *Manager) moveToLocked(id string, pos int) {
-	if m.removeFromOrderLocked(id) < 0 {
-		return
-	}
-	pos = max(0, min(pos, len(m.order)))
-	m.order = append(m.order[:pos], append([]string{id}, m.order[pos:]...)...)
-	m.reindexLocked()
 }
 
 // shouldCloseTab decides whether an exited session's tab goes away. The rules

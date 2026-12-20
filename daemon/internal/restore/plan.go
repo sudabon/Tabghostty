@@ -13,6 +13,7 @@ import (
 
 // PlanItem is one session the daemon should recreate.
 type PlanItem struct {
+	TabGroupID string
 	// Kind is KindAgent or KindShell. A shell item has no Agent, no Command and
 	// no Autorun, so nothing is typed into it.
 	Kind    string
@@ -149,6 +150,7 @@ func BuildPlan(snap Snapshot, cfg config.RestoreConfig, opts PlanOpts) Plan {
 			item := PlanItem{
 				Kind:               KindAgent,
 				Order:              entry.Order,
+				TabGroupID:         entry.TabGroupID,
 				Cwd:                entry.Cwd,
 				Memo:               entry.Memo,
 				Agent:              entry.Agent,
@@ -198,6 +200,7 @@ func BuildPlan(snap Snapshot, cfg config.RestoreConfig, opts PlanOpts) Plan {
 			plan.Items = append(plan.Items, PlanItem{
 				Kind:               KindShell,
 				Order:              entry.Order,
+				TabGroupID:         entry.TabGroupID,
 				Cwd:                entry.Cwd,
 				Memo:               entry.Memo,
 				NotificationsMuted: entry.NotificationsMuted,

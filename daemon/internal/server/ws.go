@@ -45,10 +45,13 @@ type clientMsg struct {
 }
 
 type Hub struct {
-	manager *session.Manager
-	cfg     *config.Store
-	logger  *log.Logger
-	arbiter *notifyarbiter.Arbiter
+	// Serialize snapshots through enqueue, including registration and the
+	// initial deferred flush. No socket write holds this lock.
+	sessionsMu sync.Mutex
+	manager    *session.Manager
+	cfg        *config.Store
+	logger     *log.Logger
+	arbiter    *notifyarbiter.Arbiter
 
 	mu        sync.Mutex
 	clients   map[*wsClient]struct{}
@@ -148,10 +151,6 @@ func (h *Hub) HandleWS(w http.ResponseWriter, r *http.Request) {
 		quit:         make(chan struct{}),
 		syncing:      true,
 	}
-	h.mu.Lock()
-	h.clients[c] = struct{}{}
-	h.mu.Unlock()
-	go h.writeClient(c)
 	if err := conn.SetReadDeadline(time.Now().Add(60 * time.Second)); err != nil {
 		h.logger.Printf("ws read deadline: %v", err)
 		h.disconnect(c)
@@ -162,13 +161,19 @@ func (h *Hub) HandleWS(w http.ResponseWriter, r *http.Request) {
 	})
 
 	// initial sync: enqueue snapshot before any deferred live transitions
-	list := h.manager.List()
+	h.sessionsMu.Lock()
+	h.mu.Lock()
+	h.clients[c] = struct{}{}
+	h.mu.Unlock()
+	go h.writeClient(c)
+	list, layout := h.manager.ListWithLayout()
 	h.sendNow(c, map[string]any{"t": "hello", "caps": h.capabilities()}) // Tabghostty: capabilities.go
-	h.sendNow(c, map[string]any{"t": "sessions", "list": list})
+	h.sendNow(c, sessionsFrame(list, layout))
 	for _, info := range list {
 		h.sendNow(c, stateMsg(info))
 	}
 	h.finishClientSync(c)
+	h.sessionsMu.Unlock()
 
 	defer h.disconnect(c)
 
@@ -556,8 +561,15 @@ func (h *Hub) broadcastState(info session.Info) {
 	h.events.publish(payload) // Tabghostty: add-automation-cli (events.go)
 }
 
+func sessionsFrame(list []session.Info, layout session.Layout) map[string]any {
+	return map[string]any{"t": "sessions", "list": list, "tab_groups": layout}
+}
+
 func (h *Hub) broadcastSessions() {
-	payload := map[string]any{"t": "sessions", "list": h.manager.List()}
+	h.sessionsMu.Lock()
+	defer h.sessionsMu.Unlock()
+	list, layout := h.manager.ListWithLayout()
+	payload := sessionsFrame(list, layout)
 	for _, c := range h.clientSnapshot() {
 		h.send(c, payload)
 	}

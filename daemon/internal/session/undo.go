@@ -25,7 +25,8 @@ type hiddenSession struct {
 	seq      uint64
 	closedAt time.Time
 	// order is the tab's position when it was closed.
-	order int
+	order   int
+	groupID string
 	// timer ends the grace period. It is set while m.mu is held, before
 	// anyone else can see the hiddenSession.
 	timer *time.Timer
@@ -99,6 +100,7 @@ func (m *Manager) Delete(id string) error {
 		return fmt.Errorf("session not found")
 	}
 	e.Order = m.removeFromOrderLocked(id)
+	e.GroupID = m.takeGroupLocked(id)
 	delete(m.sessions, id)
 	m.reindexLocked()
 	m.closeSeq++
@@ -126,7 +128,7 @@ func (m *Manager) hide(s *Session, grace time.Duration, closedAt time.Time) erro
 	pos := m.removeFromOrderLocked(s.ID)
 	m.reindexLocked()
 	m.closeSeq++
-	h := &hiddenSession{s: s, seq: m.closeSeq, closedAt: closedAt, order: pos}
+	h := &hiddenSession{s: s, seq: m.closeSeq, closedAt: closedAt, order: pos, groupID: m.takeGroupLocked(s.ID)}
 	if m.hidden == nil {
 		m.hidden = map[string]*hiddenSession{}
 	}
@@ -160,7 +162,7 @@ func (m *Manager) expire(h *hiddenSession) {
 	h.stopTimer() // when called other than by the timer
 	delete(m.hidden, s.ID)
 	delete(m.sessions, s.ID)
-	e.seq = h.seq
+	e.seq, e.GroupID = h.seq, h.groupID
 	m.closed.add(e)
 	m.mu.Unlock()
 
@@ -191,7 +193,7 @@ func (m *Manager) retireHidden(s *Session) bool {
 	h.stopTimer()
 	delete(m.hidden, s.ID)
 	delete(m.sessions, s.ID)
-	e.seq = h.seq
+	e.seq, e.GroupID = h.seq, h.groupID
 	m.closed.add(e)
 	m.mu.Unlock()
 
@@ -300,6 +302,7 @@ func (m *Manager) ReopenClosed() (*Session, error) {
 		delete(m.hidden, h.s.ID)
 		pos := max(0, min(h.order, len(m.order)))
 		m.order = append(m.order[:pos], append([]string{h.s.ID}, m.order[pos:]...)...)
+		m.restoreGroupLocked(h.s.ID, h.groupID)
 		m.reindexLocked()
 		onChange := m.onChange
 		m.mu.Unlock()
@@ -335,16 +338,9 @@ func (m *Manager) reopenEntry(e closedEntry) (*Session, error) {
 	if !dirOK {
 		cwd = ""
 	}
-	s, err := m.CreateRestored(cwd, e.Memo, e.Muted, nil, RestoreSize(int(e.Cols), int(e.Rows)))
+	s, err := m.create(cwd, e.Memo, nil, RestoreSize(int(e.Cols), int(e.Rows)), placement{reopen: &e, muted: e.Muted})
 	if err != nil {
 		return nil, err
-	}
-	m.mu.Lock()
-	m.moveToLocked(s.ID, e.Order)
-	onChange := m.onChange
-	m.mu.Unlock()
-	if onChange != nil {
-		onChange()
 	}
 	// A resume command picks its conversation by directory, so in another
 	// directory it would open a different one: nothing is typed there.

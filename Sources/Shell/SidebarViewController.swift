@@ -17,6 +17,11 @@ public final class SidebarViewController: NSViewController, NSTableViewDataSourc
     /// 並べ替えた後の、すべてのセッションの ID。
     public var onReorder: (([String]) -> Void)?
     public var onMenuAction: ((String, TabMenuItemState.Action) -> Void)?
+    var onNameGroup: ((UUID?) -> Void)?
+    var onLayout: ((TabLayout) -> Void)?
+    var folds = GroupFolds()
+    private(set) var displayRows: [SidebarRow] = []
+    private(set) var layout: TabLayout?
     public var onCollapse: (() -> Void)?
 
     public var palette: ChromePalette {
@@ -35,11 +40,13 @@ public final class SidebarViewController: NSViewController, NSTableViewDataSourc
 
     let tableView = NSTableView()
     private let scrollView = NSScrollView()
+    private let groupButton = NSButton(title: "新規グループ", target: nil, action: nil)
     private let collapseButton = NSButton()
     private let newTabButton = DashedButton(title: "＋ 新規タブ")
     private let settingsButton = NSButton()
     private let tooltip: MemoTooltip
     private var tooltipWork: DispatchWorkItem?
+    private var drag: (id: String, revision: String?, rows: [SidebarRow], ids: [String])?
     private var hoveredRowID: String?
     private var observers: [NSObjectProtocol] = []
     private var windowResizeObserver: NSObjectProtocol?
@@ -77,6 +84,16 @@ public final class SidebarViewController: NSViewController, NSTableViewDataSourc
         collapseButton.action = #selector(collapse)
         collapseButton.refusesFirstResponder = true
 
+        groupButton.image = NSImage(systemSymbolName: "folder.badge.plus", accessibilityDescription: nil)
+        groupButton.imagePosition = .imageLeading
+        groupButton.imageHugsTitle = true
+        groupButton.isBordered = false
+        groupButton.font = .systemFont(ofSize: 12)
+        groupButton.refusesFirstResponder = true
+        groupButton.target = self
+        groupButton.action = #selector(newGroup)
+        groupButton.isHidden = layout == nil
+
         let column = NSTableColumn(identifier: NSUserInterfaceItemIdentifier("tab"))
         column.resizingMask = .autoresizingMask
         tableView.addTableColumn(column)
@@ -92,7 +109,7 @@ public final class SidebarViewController: NSViewController, NSTableViewDataSourc
         tableView.dataSource = self
         tableView.delegate = self
         tableView.registerForDraggedTypes([.tabghosttySessionID])
-        tableView.draggingDestinationFeedbackStyle = .gap
+        tableView.draggingDestinationFeedbackStyle = layout?.groups.isEmpty == false ? .regular : .gap
         tableView.setAccessibilityLabel("タブ")
 
         scrollView.documentView = tableView
@@ -117,11 +134,14 @@ public final class SidebarViewController: NSViewController, NSTableViewDataSourc
         settingsButton.action = #selector(openSettings)
         settingsButton.refusesFirstResponder = true
 
-        for view in [collapseButton, scrollView, newTabButton, settingsButton] {
+        for view in [groupButton, collapseButton, scrollView, newTabButton, settingsButton] {
             view.translatesAutoresizingMaskIntoConstraints = false
             root.addSubview(view)
         }
         NSLayoutConstraint.activate([
+            groupButton.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 8),
+            groupButton.centerYAnchor.constraint(equalTo: collapseButton.centerYAnchor),
+            groupButton.trailingAnchor.constraint(lessThanOrEqualTo: collapseButton.leadingAnchor, constant: -4),
             collapseButton.topAnchor.constraint(equalTo: root.topAnchor, constant: 6),
             collapseButton.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -8),
             collapseButton.widthAnchor.constraint(equalToConstant: 24),
@@ -170,6 +190,7 @@ public final class SidebarViewController: NSViewController, NSTableViewDataSourc
         guard isViewLoaded else { return }
         (view as? SidebarBackgroundView)?.color = palette.sidebar
         view.appearance = palette.appearance
+        groupButton.contentTintColor = palette.muted.nsColor
         collapseButton.contentTintColor = palette.muted.nsColor
         newTabButton.palette = palette
         settingsButton.contentTintColor = palette.muted.nsColor
@@ -178,33 +199,88 @@ public final class SidebarViewController: NSViewController, NSTableViewDataSourc
             .font: NSFont.systemFont(ofSize: 13),
         ])
         tooltip.palette = palette
-        for row in 0..<tableView.numberOfRows {
-            (tableView.view(atColumn: 0, row: row, makeIfNecessary: false) as? TabRowView)?.palette = palette
-        }
+        refreshVisibleRows()
     }
 
     // MARK: - 表示内容
 
-    /// 一覧・アクティブセッション・未読・見た done を反映する。並びが同じなら、見えている行だけを書き換える。
     public func update(sessions: [SessionInfo], activeID: String?, unread: Set<String>, seenDone: Set<String> = []) {
+        update(sessions: sessions, activeID: activeID, unread: unread, seenDone: seenDone, layout: nil)
+    }
+
+    func update(sessions: [SessionInfo], activeID: String?, unread: Set<String>, seenDone: Set<String>, layout: TabLayout?) {
         self.sessions = sessions
-        let next = sessions.map {
+        self.layout = layout
+        if let layout { folds.retain(layout) }
+        groupButton.isHidden = layout == nil
+        let oldIDs = rows.map(\.id)
+        rows = sessions.map {
             TabRowModel(session: $0, isActive: $0.id == activeID, isUnread: unread.contains($0.id), isDoneSeen: seenDone.contains($0.id))
         }
-        let sameOrder = next.map(\.id) == rows.map(\.id)
-        rows = next
+        rebuildRows(orderChanged: oldIDs != rows.map(\.id))
+    }
+
+    private func rebuildRows(orderChanged: Bool = false) {
+        let next = SidebarRow.build(count: rows.count, layout: layout, folded: folds.ids)
+        let reload = orderChanged || next != displayRows
+        displayRows = next
         guard isViewLoaded else { return }
-        if sameOrder {
-            for (index, model) in rows.enumerated() {
-                (tableView.view(atColumn: 0, row: index, makeIfNecessary: false) as? TabRowView)?.configure(model)
-            }
-        } else {
+        if reload {
+            tableView.draggingDestinationFeedbackStyle = layout?.groups.isEmpty == false ? .regular : .gap
             hideMemoTooltip()
             tableView.reloadData()
+        } else {
+            refreshVisibleRows()
         }
         if tooltip.isVisible, let hoveredRowID, let model = rows.first(where: { $0.id == hoveredRowID }), model.memo != tooltip.text {
             hideMemoTooltip()
         }
+    }
+
+    private func refreshVisibleRows() {
+        for (row, item) in displayRows.enumerated() {
+            guard let view = tableView.view(atColumn: 0, row: row, makeIfNecessary: false) else { continue }
+            switch item {
+            case .tab(let index):
+                let tab = view as? TabRowView
+                tab?.palette = palette
+                tab?.configure(rows[index])
+            case .header(let id, _):
+                if let header = view as? TabGroupHeader { configure(header, id: id) }
+            }
+        }
+    }
+
+    private func configure(_ header: TabGroupHeader, id: UUID?) {
+        let group = layout?.groups.first { $0.id == id }
+        let folded = id.map(folds.ids.contains) ?? false
+        let members = Set(group?.members ?? [])
+        header.configure(group: group, folded: folded,
+                         active: rows.contains { $0.isActive && members.contains($0.id) },
+                         unread: rows.contains { $0.isUnread && members.contains($0.id) }, palette: palette)
+        header.onToggle = { [weak self] in
+            if let id { self?.toggleGroup(id) }
+        }
+        header.onRename = { [weak self] in self?.onNameGroup?(id) }
+        header.onDissolve = { [weak self] in
+            guard let self, let id, let next = self.layout?.dissolving(id) else { return }
+            self.onLayout?(next)
+        }
+    }
+
+    @objc private func newGroup() { onNameGroup?(nil) }
+
+    func toggleGroup(_ id: UUID) {
+        guard layout?.groups.contains(where: { $0.id == id }) == true else { return }
+        folds.toggle(id)
+        rebuildRows()
+    }
+
+    func reveal(_ id: String) {
+        if let group = layout?.group(of: id), folds.ids.contains(group) { toggleGroup(group) }
+        guard isViewLoaded, let index = rows.firstIndex(where: { $0.id == id }),
+              let row = displayRows.firstIndex(of: .tab(index)) else { return }
+        tableView.scrollRowToVisible(row)
     }
 
     /// 行の表示（テスト用）。
@@ -215,15 +291,27 @@ public final class SidebarViewController: NSViewController, NSTableViewDataSourc
     // MARK: - テーブル
 
     public func numberOfRows(in tableView: NSTableView) -> Int {
-        rows.count
+        displayRows.count
+    }
+
+    public func tableView(_ tableView: NSTableView, heightOfRow row: Int) -> CGFloat {
+        if case .header = displayRows[row] { return 28 }
+        return TabRowView.height
     }
 
     public func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? {
+        if case .header(let id, _) = displayRows[row] {
+            let header = (tableView.makeView(withIdentifier: TabGroupHeader.reuseID, owner: self) as? TabGroupHeader)
+                ?? TabGroupHeader(frame: .zero)
+            configure(header, id: id)
+            return header
+        }
+        guard case .tab(let index) = displayRows[row] else { return nil }
         let view = (tableView.makeView(withIdentifier: TabRowView.identifier, owner: self) as? TabRowView)
             ?? TabRowView(palette: palette)
         view.palette = palette
         view.delegate = self
-        view.configure(rows[row])
+        view.configure(rows[index])
         return view
     }
 
@@ -239,10 +327,8 @@ public final class SidebarViewController: NSViewController, NSTableViewDataSourc
         proposedRow row: Int,
         proposedDropOperation dropOperation: NSTableView.DropOperation
     ) -> NSDragOperation {
-        guard info.draggingSource is TabRowView, Self.sessionID(from: info) != nil else { return [] }
-        if dropOperation == .on {
-            tableView.setDropRow(row, dropOperation: .above)
-        }
+        guard info.draggingSource is TabRowView, let id = Self.sessionID(from: info), currentDrag(id) else { return [] }
+        tableView.setDropRow(row, dropOperation: dropFeedback(row: row, proposed: dropOperation))
         return .move
     }
 
@@ -252,10 +338,32 @@ public final class SidebarViewController: NSViewController, NSTableViewDataSourc
         row: Int,
         dropOperation: NSTableView.DropOperation
     ) -> Bool {
-        guard let id = Self.sessionID(from: info),
-              let order = Self.reorderedIDs(rows.map(\.id), moving: id, toRow: row) else { return false }
-        // ローカルの並びは変えず、デーモンの `sessions` を待つ（Web 版と同じ）。
-        onReorder?(order)
+        guard info.draggingSource is TabRowView, let id = Self.sessionID(from: info) else { return false }
+        return commitDrop(id, row: row, operation: dropOperation)
+    }
+
+    func dropFeedback(row: Int, proposed: NSTableView.DropOperation) -> NSTableView.DropOperation {
+        if proposed == .on, displayRows.indices.contains(row), case .header = displayRows[row] { return .on }
+        return .above
+    }
+
+    private func currentDrag(_ id: String) -> Bool {
+        guard let drag else { return false }
+        return drag.id == id && drag.revision == layout?.revision && drag.rows == displayRows && drag.ids == rows.map(\.id)
+    }
+
+    func commitDrop(_ id: String, row: Int, operation: NSTableView.DropOperation) -> Bool {
+        defer { drag = nil }
+        guard currentDrag(id) else { return false }
+        // ローカルの並びは変えず、デーモンの sessions を待つ。
+        if let layout, !layout.groups.isEmpty {
+            guard let target = layout.destination(in: displayRows, row: row, onHeader: operation == .on),
+                  let next = layout.moving(id, to: target) else { return false }
+            onLayout?(next)
+        } else {
+            guard let order = Self.reorderedIDs(rows.map(\.id), moving: id, toRow: row) else { return false }
+            onReorder?(order)
+        }
         return true
     }
 
@@ -290,6 +398,8 @@ public final class SidebarViewController: NSViewController, NSTableViewDataSourc
 
     func tabRowWillBeginDrag(_ row: TabRowView) {
         hideMemoTooltip()
+        guard let id = row.model?.id else { return }
+        drag = (id, layout?.revision, displayRows, rows.map(\.id))
     }
 
     func tabRowMenu(_ row: TabRowView) -> NSMenu? {

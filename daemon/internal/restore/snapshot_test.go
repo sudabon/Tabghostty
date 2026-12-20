@@ -9,6 +9,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/sudabon/webtabinal/internal/tabgroup"
 )
 
 func TestSaveLoadRoundTrip(t *testing.T) {
@@ -582,5 +584,55 @@ func TestSnapshotReadsAnOutOfRangeTabSize(t *testing.T) {
 	}
 	if len(snap.Sessions) != 1 || snap.Sessions[0].Cols != 70000 || snap.Sessions[0].Rows != -1 {
 		t.Fatalf("sessions = %+v, want cols 70000 and rows -1 read as they are", snap.Sessions)
+	}
+}
+
+const groupA = "556359ef-8d51-4bfb-8d6a-17b2eb01cfb1"
+const groupB = "556359ef-8d51-4bfb-8d6a-17b2eb01cfb2"
+
+func TestSnapshotTabGroups(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "restore.json")
+	snap := Snapshot{TabGroups: []tabgroup.Definition{{ID: groupA, Name: "empty"}, {ID: groupB, Name: "B"}}, Sessions: []Entry{{Cwd: "/a", TabGroupID: groupB}, {Cwd: "/b", Kind: KindShell}}}
+	if err := Save(path, snap); err != nil {
+		t.Fatal(err)
+	}
+	got, err := Load(path)
+	if err != nil || !reflect.DeepEqual(got.TabGroups, snap.TabGroups) || got.Sessions[0].TabGroupID != groupB || got.Sessions[1].TabGroupID != "" {
+		t.Fatal(got, err)
+	}
+	data, _ := os.ReadFile(path)
+	if strings.Count(string(data), "tab_group_id") != 1 || strings.Contains(string(data), "members") {
+		t.Fatal(string(data))
+	}
+	snap.TabGroups = nil
+	snap.Sessions = snap.Sessions[1:]
+	if err := Save(path, snap); err != nil {
+		t.Fatal(err)
+	}
+	data, _ = os.ReadFile(path)
+	if strings.Contains(string(data), "tab_group") {
+		t.Fatal(string(data))
+	}
+}
+
+func TestLoadToleratesBrokenGroups(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "restore.json")
+	a := `{"id":"` + groupA + `","name":"A"}`
+	b := `{"id":"` + groupB + `","name":"B"}`
+	for _, tc := range []struct{ version, groups, want string }{
+		{"1", `[` + a + `]`, ""},
+		{"2", `{}`, ""},
+		{"2", `[` + a + `,` + a + `]`, ""},
+		{"2", `[` + a + `,{"id":"` + groupA + `","name":3}]`, ""},
+		{"2", `[1,` + a + `,` + b + `,` + b + `,{"id":"bad","name":"C"}]`, groupA},
+	} {
+		raw := `{"version":` + tc.version + `,"tab_groups":` + tc.groups + `,"sessions":[{"cwd":"/a","tab_group_id":"` + groupA + `"},{"tab_group_id":{}},{"tab_group_id":"` + groupB + `"}]}`
+		if err := os.WriteFile(path, []byte(raw), 0600); err != nil {
+			t.Fatal(err)
+		}
+		got, err := Load(path)
+		if err != nil || len(got.Sessions) != 3 || got.Sessions[0].Cwd != "/a" || got.Sessions[0].TabGroupID != tc.want || got.Sessions[1].TabGroupID != "" || got.Sessions[2].TabGroupID != "" || (len(got.TabGroups) == 0) != (tc.want == "") {
+			t.Fatal(raw, got, err)
+		}
 	}
 }

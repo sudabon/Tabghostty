@@ -17,7 +17,11 @@ public protocol SessionAPI: Sendable {
     func reorderSessions(ids: [String]) async throws
 }
 
-extension RESTClient: SessionAPI {}
+package protocol TabGroupAPI: Sendable {
+    func updateTabGroups(_ layout: TabLayout) async throws
+}
+
+extension RESTClient: SessionAPI, TabGroupAPI {}
 
 /// 一覧にあるセッションの `TerminalController`。受信ループから同期的に引けるよう、ロックで守る。
 final class ControllerRegistry: Sendable {
@@ -114,6 +118,9 @@ public final class SessionCoordinator {
     /// デーモンが `activate` フレームでセッションを選ぶよう求めた（spec: daemon-connection「Activate frame」）。
     /// タブを選んだときと同じにするのは受け取る側（`TabShellController.select`）。一覧に無いセッションは無視する。
     public var onActivateRequest: ((String) -> Void)?
+    /// 閉じたタブが一覧に復帰し、選択が確定した。
+    package var onReopened: ((String) -> Void)?
+    private var pendingReopen: String?
 
     public init(
         connection: WSConnection,
@@ -129,8 +136,8 @@ public final class SessionCoordinator {
 
     /// 接続を始める。
     public func start() async {
-        await connection.start { [weak self] event in
-            await self?.handle(event)
+        await connection.startWithLayout { [weak self] event, layout in
+            await self?.handle(event, layout: layout)
         }
     }
 
@@ -156,7 +163,7 @@ public final class SessionCoordinator {
 
     // MARK: - 受信
 
-    nonisolated func handle(_ event: WSConnection.Event) async {
+    nonisolated func handle(_ event: WSConnection.Event, layout: TabLayout? = nil) async {
         switch event {
         case .connected:
             // デーモンは接続の直後に `hello`（あれば）と `sessions` を送る。対応機能は接続ごとに空へ戻して受け直し、
@@ -178,11 +185,11 @@ public final class SessionCoordinator {
         case .rejected(let status):
             await MainActor.run { self.onConnectionRejected?(status) }
         case .frame(let frame):
-            await route(frame)
+            await route(frame, layout: layout)
         }
     }
 
-    private nonisolated func route(_ frame: ServerFrame) async {
+    private nonisolated func route(_ frame: ServerFrame, layout: TabLayout?) async {
         switch frame {
         case .replay(let sid, let data, let done):
             // 書き込みは待たない。大量の出力を書き込んでいるセッションがあっても、次のフレーム（ほかのセッションの
@@ -204,7 +211,7 @@ public final class SessionCoordinator {
                 Self.log.debug("hello caps=\(caps.sorted().joined(separator: ","), privacy: .public)")
             }
             // 新しく attach するセッションは、次のフレームを処理する前に attach しておく。
-            let work = await MainActor.run { self.apply(frame) }
+            let work = await MainActor.run { self.apply(frame, layout: layout) }
             for controller in work.attach {
                 await attach(controller)
             }
@@ -228,14 +235,15 @@ public final class SessionCoordinator {
         var activated: TerminalController?
     }
 
-    private func apply(_ frame: ServerFrame) -> ListWork {
-        store.apply(frame)
+    private func apply(_ frame: ServerFrame, layout: TabLayout?) -> ListWork {
+        store.apply(frame, layout: layout)
         guard case .sessions = frame else { return ListWork() }
         var work = ListWork()
         work.attach = syncControllers()
         if let activated = updateActiveController(), !work.attach.contains(where: { $0 === activated }) {
             work.activated = activated
         }
+        revealReopenedIfReady()
         bootstrapIfNeeded()
         return work
     }
@@ -294,6 +302,7 @@ public final class SessionCoordinator {
     /// ほかのクライアントが PTY のサイズを変えているかもしれないので、グリッドサイズを送り直す。
     /// まだ一覧に無いセッション（作った直後）は、一覧に入ったときにアクティブになる。
     public func activate(_ id: String) {
+        pendingReopen = nil
         store.activate(id)
         if let activated = updateActiveController() {
             Task { await activated.resendViewSize() }
@@ -347,11 +356,20 @@ public final class SessionCoordinator {
         do {
             let session = try await api.reopenClosedSession()
             activate(session.id)
+            pendingReopen = session.id
+            revealReopenedIfReady()
         } catch let error as RESTError where error.status == 404 {
             onTransientMessage?(Self.nothingToReopenMessage)
         } catch {
             onTransientMessage?(error.localizedDescription)
         }
+    }
+
+    // REST と一覧のどちらが先でも、復帰したタブが選択された時点で 1 回だけ知らせる。
+    private func revealReopenedIfReady() {
+        guard let id = pendingReopen, store.activeSessionID == id else { return }
+        pendingReopen = nil
+        onReopened?(id)
     }
 
     /// メモを保存する（失敗したら投げる。メモの編集シートを開いたままにするため）。
@@ -381,6 +399,22 @@ public final class SessionCoordinator {
     public func reorderSessions(_ ids: [String]) async {
         do {
             try await api.reorderSessions(ids: ids)
+        } catch {
+            onTransientMessage?(error.localizedDescription)
+        }
+    }
+
+    package func updateTabGroups(_ layout: TabLayout) async {
+        guard let current = store.tabLayout, let api = api as? any TabGroupAPI else { return }
+        let conflict = "タブの配置が変更されました。最新の一覧で操作し直してください。"
+        guard current.revision == layout.revision else {
+            onTransientMessage?(conflict)
+            return
+        }
+        do {
+            try await api.updateTabGroups(layout)
+        } catch let error as RESTError where error.status == 409 {
+            onTransientMessage?(conflict)
         } catch {
             onTransientMessage?(error.localizedDescription)
         }

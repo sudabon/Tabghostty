@@ -207,12 +207,29 @@ public enum ServerFrame: Equatable, Sendable {
     private struct SessionsBody: Decodable {
         let list: [SessionInfo]
 
-        private enum CodingKeys: String, CodingKey { case list }
+        let layout: TabLayout?
+
+        private struct Metadata: Decodable {
+            let revision: String
+            let groups: [TabGroup]
+        }
+
+        private enum CodingKeys: String, CodingKey {
+            case list
+            case groups = "tab_groups"
+        }
 
         init(from decoder: Decoder) throws {
             let c = try decoder.container(keyedBy: CodingKeys.self)
             // 読めないセッションは、その 1 つだけを飛ばす（1 つのために一覧の更新全体を捨てない）。
-            list = try c.decode([LossySession].self, forKey: .list).compactMap(\.value)
+            let decoded = try c.decode([LossySession].self, forKey: .list)
+            list = decoded.compactMap(\.value)
+            if list.count == decoded.count, let meta = try? c.decode(Metadata.self, forKey: .groups) {
+                let candidate = TabLayout(revision: meta.revision, ids: list.map(\.id), groups: meta.groups)
+                layout = candidate.isValid ? candidate : nil
+            } else {
+                layout = nil
+            }
         }
     }
 
@@ -255,6 +272,12 @@ public enum ServerFrame: Equatable, Sendable {
 
     /// 1 つのテキストメッセージを読む。JSON として読めないものは nil。
     public static func decode(_ data: Data) -> ServerFrame? {
+        var layout: TabLayout?
+        return decode(data, layout: &layout)
+    }
+
+    static func decode(_ data: Data, layout: inout TabLayout?) -> ServerFrame? {
+        layout = nil
         let decoder = JSONDecoder()
         guard let envelope = try? decoder.decode(Envelope.self, from: data) else { return nil }
         do {
@@ -263,7 +286,9 @@ public enum ServerFrame: Equatable, Sendable {
                 let body = try decoder.decode(HelloBody.self, from: data)
                 return .hello(caps: Set(body.caps))
             case "sessions":
-                return .sessions(try decoder.decode(SessionsBody.self, from: data).list)
+                let body = try decoder.decode(SessionsBody.self, from: data)
+                layout = body.layout
+                return .sessions(body.list)
             case "state":
                 return .state(try decoder.decode(SessionStateUpdate.self, from: data))
             case "agent_state":

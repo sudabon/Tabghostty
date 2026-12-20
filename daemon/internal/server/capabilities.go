@@ -45,6 +45,7 @@ var capabilityEntries = []capabilityEntry{
 	// value」). Always announced: with undo_close.grace_seconds at 0 a closed
 	// tab can still be reopened from the recently closed list.
 	{value: "undo_close"},
+	{value: "tab_groups"},
 }
 
 func automationCapEnabled(h *Hub) bool {

@@ -23,7 +23,8 @@ type closedEntry struct {
 	Memo  string
 	Muted bool
 	// Order is the tab's position when it was closed.
-	Order int
+	Order   int
+	GroupID string
 	// Agent is the agent detected at the moment the session ended; empty
 	// when none, and always for a tab whose shell had already exited.
 	Agent string

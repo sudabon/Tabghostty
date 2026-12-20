@@ -3,8 +3,11 @@ package restore
 import (
 	"log"
 	"reflect"
+	"slices"
 	"sync"
 	"time"
+
+	"github.com/sudabon/webtabinal/internal/tabgroup"
 )
 
 // DefaultInterval is how often the recorder compares live sessions against
@@ -16,6 +19,7 @@ const DefaultInterval = 5 * time.Second
 // the recorder needs from a session listing without importing the session
 // package, keeping the restore policy testable as plain data.
 type Observed struct {
+	TabGroupID string
 	// ID is the session's ID. It is not recorded: it only ties an entry to
 	// the session it was made from, for Final. Tabghostty: restore-scrollback
 	// design D1.
@@ -80,6 +84,7 @@ func record(observed []Observed, overrides map[string]string, now time.Time) []R
 			continue
 		}
 		e := Entry{
+			TabGroupID:         o.TabGroupID,
 			Order:              o.Order,
 			Cwd:                o.Cwd,
 			Memo:               o.Memo,
@@ -112,13 +117,20 @@ func record(observed []Observed, overrides map[string]string, now time.Time) []R
 	return out
 }
 
+// Observation is one consistent snapshot, including groups without tabs.
+type Observation struct {
+	Sessions []Observed
+	Groups   []tabgroup.Definition
+}
+
 // RecorderOpts configures a Recorder. Observe and Overrides are read on every
 // tick so the recorder follows live sessions and live configuration.
 type RecorderOpts struct {
-	Path      string
-	Observe   func() []Observed
-	Overrides func() map[string]string
-	Logger    *log.Logger
+	Path          string
+	Observe       func() []Observed
+	ObserveLayout func() Observation // supersedes Observe when set
+	Overrides     func() map[string]string
+	Logger        *log.Logger
 	// Interval defaults to DefaultInterval.
 	Interval time.Duration
 	// Now defaults to time.Now.
@@ -144,6 +156,7 @@ type Recorder struct {
 
 	mu      sync.Mutex
 	written []Entry
+	groups  []tabgroup.Definition
 	// haveWritten separates "wrote an empty set" from "never wrote", so the
 	// first tick with no tabs still clears a stale snapshot.
 	haveWritten bool
@@ -195,27 +208,33 @@ func (r *Recorder) Tick() {
 // or they were unchanged since the last write. Tabghostty: restore-scrollback
 // design D1.
 func (r *Recorder) tick() ([]Recorded, bool) {
-	if r.opts.Observe == nil {
+	var view Observation
+	switch {
+	case r.opts.ObserveLayout != nil:
+		view = r.opts.ObserveLayout()
+	case r.opts.Observe != nil:
+		view.Sessions = r.opts.Observe()
+	default:
 		return nil, false
 	}
 	var overrides map[string]string
 	if r.opts.Overrides != nil {
 		overrides = r.opts.Overrides()
 	}
-	recorded := record(r.opts.Observe(), overrides, r.opts.Now())
+	recorded := record(view.Sessions, overrides, r.opts.Now())
 	entries := make([]Entry, len(recorded))
 	for i, rec := range recorded {
 		entries[i] = rec.Entry
 	}
 
 	r.mu.Lock()
-	unchanged := r.haveWritten && entriesEqual(r.written, entries)
+	unchanged := r.haveWritten && entriesEqual(r.written, entries) && slices.Equal(r.groups, view.Groups)
 	r.mu.Unlock()
 	if unchanged {
 		return recorded, true
 	}
 
-	if err := Save(r.opts.Path, Snapshot{UpdatedAt: r.opts.Now(), Sessions: entries}); err != nil {
+	if err := Save(r.opts.Path, Snapshot{UpdatedAt: r.opts.Now(), Sessions: entries, TabGroups: view.Groups}); err != nil {
 		if r.opts.Logger != nil {
 			r.opts.Logger.Printf("restore: save snapshot: %v", err)
 		}
@@ -223,6 +242,7 @@ func (r *Recorder) tick() ([]Recorded, bool) {
 	}
 	r.mu.Lock()
 	r.written = entries
+	r.groups = slices.Clone(view.Groups)
 	r.haveWritten = true
 	r.mu.Unlock()
 	return recorded, true

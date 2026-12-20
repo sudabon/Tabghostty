@@ -140,6 +140,10 @@ public final class RESTClient: Sendable {
         try await patchSession(id: id, body: ["notifications_muted": muted])
     }
 
+    package func updateTabGroups(_ layout: TabLayout) async throws {
+        _ = try await request("PUT", "/api/tab-groups", body: try JSONEncoder().encode(layout))
+    }
+
     /// `PUT /api/sessions/order`。すべてのセッションの ID を新しい順序で送る。
     public func reorderSessions(ids: [String]) async throws {
         _ = try await request("PUT", "/api/sessions/order", body: try JSONSerialization.data(withJSONObject: ["ids": ids]))

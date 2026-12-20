@@ -125,6 +125,10 @@ public final class TabShellController {
         sidebar.onSelect = { [weak self] id in self?.select(id) }
         sidebar.onEditMemo = { [weak self] id in self?.editMemo(id) }
         sidebar.onNewTab = { [weak self] in self?.createTab() }
+        sidebar.onNameGroup = { [weak self] id in self?.nameGroup(id) }
+        sidebar.onLayout = { [weak self] layout in
+            Task { await self?.coordinator.updateTabGroups(layout) }
+        }
         sidebar.onReorder = { [weak self] ids in self?.reorder(ids) }
         sidebar.onMenuAction = { [weak self] id, action in self?.perform(action, on: id) }
         sidebar.onOpenSettings = { [weak self] in self?.onOpenSettings?() }
@@ -158,6 +162,7 @@ public final class TabShellController {
         // ほかのプログラムが求めたタブを、クリックしたときと同じに選ぶ。ウィンドウとアプリは前に出さない
         // （spec: tab-operations「Selection when other programs create tabs」、add-automation-cli design D9）。
         coordinator.onActivateRequest = { [weak self] sid in self?.select(sid) }
+        coordinator.onReopened = { [weak self] id in self?.revealSelection(id) }
         coordinator.onStartupSessionFailure = { [weak self] in
             // 作れなかったことはトーストで知らせる。消えた後も空の画面のままにせず、作り直せる「新規タブ」を出す。
             guard let self, self.coordinator.store.sessions.isEmpty else { return }
@@ -265,7 +270,7 @@ public final class TabShellController {
 
     private func refresh() {
         let store = coordinator.store
-        sidebar.update(sessions: store.sessions, activeID: store.activeSessionID, unread: unread.unreadIDs, seenDone: seenDone.seenIDs)
+        sidebar.update(sessions: store.sessions, activeID: store.activeSessionID, unread: unread.unreadIDs, seenDone: seenDone.seenIDs, layout: store.tabLayout)
         dockBadge.update(count: unread.count)
         refreshAttentionPopover()
     }
@@ -314,6 +319,11 @@ public final class TabShellController {
     public func select(_ id: String) {
         guard coordinator.store.sessions.contains(where: { $0.id == id }) else { return }
         coordinator.activate(id)
+        revealSelection(id)
+    }
+
+    private func revealSelection(_ id: String) {
+        sidebar.reveal(id)
         unread.markRead(id)
         focusTerminal()
     }
@@ -418,6 +428,23 @@ public final class TabShellController {
             guard let self else { return }
             try await self.coordinator.updateMemo(id, memo: memo)
         }
+        presentEditor(editor, for: window)
+    }
+
+    private func nameGroup(_ id: UUID?) {
+        guard !isModalOpen, let window = terminalView.window, let layout = coordinator.store.tabLayout else { return }
+        let group = layout.groups.first { $0.id == id }
+        guard id == nil || group != nil else { return }
+        chord.cancel()
+        let editor = MemoEditorSheet(initialMemo: group?.name ?? "", groupTitle: id == nil ? "新規グループ" : "名前を変更",
+                                     palette: palette) { [weak self] text in
+            guard let next = layout.naming(id, text: text) else { return }
+            await self?.coordinator.updateTabGroups(next)
+        }
+        presentEditor(editor, for: window)
+    }
+
+    private func presentEditor(_ editor: MemoEditorSheet, for window: NSWindow) {
         memoEditor = editor
         sidebar.isMemoEditorOpen = true
         editor.begin(for: window) { [weak self] in

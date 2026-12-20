@@ -16,12 +16,14 @@ import (
 	"github.com/sudabon/webtabinal/internal/restore"
 	"github.com/sudabon/webtabinal/internal/resume"
 	"github.com/sudabon/webtabinal/internal/session"
+	"github.com/sudabon/webtabinal/internal/tabgroup"
 	"github.com/sudabon/webtabinal/internal/vtscreen"
 )
 
 // fakeManager stands in for session.Manager. CreateRestored records the request
-// and hands back a nil session, which is all SendWhenReady needs here.
+// and returns a new session ID.
 type fakeManager struct {
+	layout  session.Layout
 	live    []session.Info
 	created []created
 	sent    []string
@@ -44,6 +46,20 @@ type created struct {
 
 func (f *fakeManager) List() []session.Info { return f.live }
 
+func (f *fakeManager) ListWithLayout() ([]session.Info, session.Layout) { return f.live, f.layout }
+
+func (f *fakeManager) RestoreGroups(defs []tabgroup.Definition, members map[string]string) {
+	for _, d := range defs {
+		g := session.TabGroup{Definition: d, Members: []string{}}
+		for _, s := range f.live {
+			if members[s.ID] == d.ID {
+				g.Members = append(g.Members, s.ID)
+			}
+		}
+		f.layout.Groups = append(f.layout.Groups, g)
+	}
+}
+
 func (f *fakeManager) CreateRestored(cwd, memo string, muted bool, preamble []byte, size session.Size) (*session.Session, error) {
 	if err := f.failAt[cwd]; err != nil {
 		return nil, err
@@ -60,7 +76,7 @@ func (f *fakeManager) CreateRestored(cwd, memo string, muted bool, preamble []by
 		NotificationsMuted: muted,
 		State:              session.StateStarting,
 	})
-	return nil, nil
+	return &session.Session{ID: f.live[len(f.live)-1].ID}, nil
 }
 
 func (f *fakeManager) SendWhenReady(_ *session.Session, input string) {
@@ -489,10 +505,10 @@ func TestFailedResumeComesBackAsAShell(t *testing.T) {
 func recordOnce(t *testing.T, path string, mgr restoreSessions, cfg config.RestoreConfig) {
 	t.Helper()
 	rec := restore.StartRecorder(restore.RecorderOpts{
-		Path:      path,
-		Observe:   func() []restore.Observed { return observedFrom(mgr.List(), mgr.ResumeRecord) },
-		Overrides: func() map[string]string { return cfg.Commands },
-		Ticks:     make(chan time.Time),
+		Path:          path,
+		ObserveLayout: func() restore.Observation { return observeLayout(mgr) },
+		Overrides:     func() map[string]string { return cfg.Commands },
+		Ticks:         make(chan time.Time),
 	})
 	rec.Tick()
 	rec.Stop()
@@ -1529,5 +1545,42 @@ func TestRunRestoreCreatesTabsAtTheRecordedSize(t *testing.T) {
 	}
 	if want := []string{"claude --continue\n", "claude --continue"}; !reflect.DeepEqual(mgr.sent, want) {
 		t.Fatalf("sent = %q, want %q", mgr.sent, want)
+	}
+}
+
+func TestRestoreGroupsByEntry(t *testing.T) {
+	dir := t.TempDir()
+	bad := t.TempDir()
+	const a = "556359ef-8d51-4bfb-8d6a-17b2eb01cfb1"
+	const b = "556359ef-8d51-4bfb-8d6a-17b2eb01cfb2"
+	path := filepath.Join(dir, "restore.json")
+	snap := restore.Snapshot{TabGroups: []tabgroup.Definition{{ID: a, Name: "A"}, {ID: b, Name: "B"}}, Sessions: []restore.Entry{
+		{Order: 0, Kind: restore.KindShell, Cwd: bad, TabGroupID: b},
+		{Order: 1, Kind: restore.KindShell, Cwd: dir, Memo: "same", TabGroupID: a},
+		{Order: 2, Kind: restore.KindShell, Cwd: dir, Memo: "same", TabGroupID: a},
+		{Order: 3, Agent: "claude", Cwd: dir, Memo: "same", TabGroupID: b},
+	}}
+	for i := range snap.Sessions {
+		snap.Sessions[i].SeenAt = time.Now()
+	}
+	if err := restore.Save(path, snap); err != nil {
+		t.Fatal(err)
+	}
+	m := &fakeManager{failAt: map[string]error{bad: fmt.Errorf("failed")}}
+	cfg := scrollbackConfig()
+	cfg.Enabled = false
+	if runRestore(m, cfg, path, "", nil) != 0 || len(m.layout.Groups) > 0 {
+		t.Fatal(m)
+	}
+	cfg.Enabled = true
+	cfg.MaxShellTabs = 2
+	screens := writeScreens(t, dir, time.Now(), map[int]string{0: "failed", 1: "shell-screen", 2: "skip", 3: "agent-screen"})
+	if runRestore(m, cfg, path, screens, nil) != 2 {
+		t.Fatal(m)
+	}
+	view := observeLayout(m)
+	if !reflect.DeepEqual(view.Groups, snap.TabGroups) || view.Sessions[0].TabGroupID != a || view.Sessions[1].TabGroupID != b || !reflect.DeepEqual(m.sent, []string{"claude --continue\n"}) ||
+		!bytes.Contains(m.preambles[0], []byte("shell-screen")) || !bytes.Contains(m.preambles[1], []byte("agent-screen")) {
+		t.Fatal(view, m)
 	}
 }
