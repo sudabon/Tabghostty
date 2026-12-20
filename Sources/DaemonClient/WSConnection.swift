@@ -63,6 +63,12 @@ public actor WSConnection: TerminalFrameSink {
 
     /// 接続を始める。切断されても `stop()` まで再接続を続ける。
     public func start(handler: @escaping Handler) {
+        startWithLayout { event, _ in await handler(event) }
+    }
+
+    typealias LayoutHandler = @Sendable (Event, TabLayout?) async -> Void
+
+    func startWithLayout(handler: @escaping LayoutHandler) {
         guard runTask == nil else { return }
         runTask = Task { await self.run(handler: handler) }
     }
@@ -96,7 +102,7 @@ public actor WSConnection: TerminalFrameSink {
 
     // MARK: - 接続ループ
 
-    private func run(handler: @escaping Handler) async {
+    private func run(handler: @escaping LayoutHandler) async {
         var failures = 0
         // つながっていないこと・拒否されたことを知らせたか。続けて失敗している間は、最初の 1 回だけ知らせる
         // （最初の接続に失敗したときも知らせる。知らせないと、つながらないまま何も表示されない）。
@@ -113,12 +119,12 @@ public actor WSConnection: TerminalFrameSink {
                 failures = 0
                 reportedRejection = false
                 let sender = openOutbox(for: task)
-                await handler(.connected)
+                await handler(.connected, nil)
                 await receiveLoop(task, handler: handler)
                 closeOutbox()
                 sender.cancel()
                 task.cancel(with: .goingAway, reason: nil)
-                await handler(.disconnected)
+                await handler(.disconnected, nil)
                 reportedDisconnected = true
             } else {
                 // 続けて失敗している間は、最初の 1 回だけ error で残す（5 秒ごとに同じログを出さない）。
@@ -133,11 +139,11 @@ public actor WSConnection: TerminalFrameSink {
                 if !Task.isCancelled {
                     if !reportedDisconnected {
                         reportedDisconnected = true
-                        await handler(.disconnected)
+                        await handler(.disconnected, nil)
                     }
                     if let statusCode, statusCode == 401 || statusCode == 403, !reportedRejection {
                         reportedRejection = true
-                        await handler(.rejected(status: statusCode))
+                        await handler(.rejected(status: statusCode), nil)
                     }
                 }
             }
@@ -154,7 +160,7 @@ public actor WSConnection: TerminalFrameSink {
         }
     }
 
-    private func receiveLoop(_ task: URLSessionWebSocketTask, handler: Handler) async {
+    private func receiveLoop(_ task: URLSessionWebSocketTask, handler: LayoutHandler) async {
         while !Task.isCancelled {
             let message: URLSessionWebSocketTask.Message
             do {
@@ -167,18 +173,24 @@ public actor WSConnection: TerminalFrameSink {
                 }
                 return
             }
+            var layout: TabLayout?
             let decoded: ServerFrame?
             switch message {
-            case .string(let text): decoded = ServerFrame.decode(Data(text.utf8))
+            case .string(let text): decoded = ServerFrame.decode(Data(text.utf8), layout: &layout)
             // output / replay / Terminal Snapshot のバイナリのメッセージ（attach で `binary: true` を宣言した sid だけ。
             // phase6 design D3 / D4、snapshot-attach design D3）。届いた順に渡す。
-            case .data(let bytes): decoded = ServerFrame.decode(binaryMessage: bytes)
+            case .data(let bytes):
+                if let first = bytes.first, ServerFrame.BinaryKind(rawValue: first) != nil {
+                    decoded = ServerFrame.decode(binaryMessage: bytes)
+                } else {
+                    decoded = ServerFrame.decode(bytes, layout: &layout)
+                }
             @unknown default: continue
             }
             // 読めないものや未知の種類は、接続を切らずに無視する。
             guard let frame = decoded else { continue }
             if case .unknown = frame { continue }
-            await handler(.frame(frame))
+            await handler(.frame(frame), layout)
         }
     }
 

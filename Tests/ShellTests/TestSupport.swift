@@ -49,7 +49,15 @@ final class RecordingSink: TerminalFrameSink, @unchecked Sendable {
 }
 
 /// REST の代わり。
-final class FakeSessionAPI: SessionAPI, @unchecked Sendable {
+final class FakeSessionAPI: SessionAPI, TabGroupAPI, @unchecked Sendable {
+    private let layouts = OSAllocatedUnfairLock(initialState: [TabLayout]())
+    var updates: [TabLayout] { layouts.withLock { $0 } }
+
+    func updateTabGroups(_ layout: TabLayout) async throws {
+        layouts.withLock { $0.append(layout) }
+        record("groups")
+    }
+
     struct Failure: Error, LocalizedError {
         var errorDescription: String? { "request failed" }
     }
@@ -363,8 +371,8 @@ struct ShellHarness {
     }
 
     /// デーモンからフレームが届いたことにする。
-    func deliver(_ frame: ServerFrame) async {
-        await coordinator.handle(.frame(frame))
+    func deliver(_ frame: ServerFrame, layout: TabLayout? = nil) async {
+        await coordinator.handle(.frame(frame), layout: layout)
     }
 
     /// 一覧を届け、各セッションを replay し終えて live にする。

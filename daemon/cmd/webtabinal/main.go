@@ -181,10 +181,10 @@ func runServe() error {
 		exporter = mgr
 	}
 	recorder = restore.StartRecorder(restore.RecorderOpts{
-		Path:      restorePath,
-		Observe:   func() []restore.Observed { return observedFrom(mgr.List(), mgr.ResumeRecord) },
-		Overrides: func() map[string]string { return cfg.Get().Restore.Commands },
-		Logger:    logger,
+		Path:          restorePath,
+		ObserveLayout: func() restore.Observation { return observeLayout(mgr) },
+		Overrides:     func() map[string]string { return cfg.Get().Restore.Commands },
+		Logger:        logger,
 		Final: func(recorded []restore.Recorded) {
 			saveScreens(screenSave{Dir: screensDir, Restore: cfg.Get().Restore, Exporter: exporter, Logger: logger}, recorded)
 		},

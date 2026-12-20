@@ -118,7 +118,10 @@ final class RecordingClipboard: TerminalClipboard, @unchecked Sendable {
 }
 
 /// REST の代わり。呼ばれた操作を記録する。
-final class MockSessionAPI: SessionAPI, @unchecked Sendable {
+final class MockSessionAPI: SessionAPI, TabGroupAPI, @unchecked Sendable {
+    var onLayout: @MainActor @Sendable (TabLayout) -> Void = { _ in }
+    func updateTabGroups(_ layout: TabLayout) async throws { await onLayout(layout) }
+
     struct Failure: Error, LocalizedError {
         var message: String
         var errorDescription: String? { message }

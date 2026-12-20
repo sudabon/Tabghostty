@@ -47,32 +47,9 @@ func RestoreSize(cols, rows int) Size {
 // command typed into it see that size from the start; the zero Size means the
 // default. Tabghostty: restore-tab-size design D3.
 //
-// The mute is in place when this returns, so it is set before any resume
-// command is typed into the tab. No change is announced: restore runs before
-// any client can connect, and a client that connects later reads the mute from
-// the session list.
+// The mute is in place before the first announcement and any resume input.
 func (m *Manager) CreateRestored(cwd, memo string, notificationsMuted bool, preamble []byte, size Size) (*Session, error) {
-	s, err := m.create(cwd, "", preamble, size)
-	if err != nil {
-		return nil, err
-	}
-	if memo != "" {
-		// A memo that was valid when it was stored stays valid; a rejected one
-		// must not cost us the restored tab.
-		if err := s.SetMemo(memo); err != nil && m.logger != nil {
-			m.logger.Printf("restore: session %s memo: %v", s.ID, err)
-		}
-	}
-	if notificationsMuted {
-		// Applied apart from the memo: Patch drops every field when the memo
-		// is rejected, and the mute must survive a rejected memo.
-		// Tabghostty: restore-all-tabs.
-		muted := true
-		if err := s.Patch(nil, &muted); err != nil && m.logger != nil {
-			m.logger.Printf("restore: session %s mute: %v", s.ID, err)
-		}
-	}
-	return s, nil
+	return m.create(cwd, memo, preamble, size, placement{muted: notificationsMuted})
 }
 
 // SendWhenReady schedules input to be written to s exactly once, after its

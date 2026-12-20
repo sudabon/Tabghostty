@@ -1,4 +1,5 @@
 import AppKit
+import DaemonClient
 
 /// タブメモの編集シート（spec: tab-operations「Edit a tab memo」、phase3 design D5）。
 ///
@@ -21,7 +22,14 @@ public final class MemoEditorSheet: NSWindowController, NSTextFieldDelegate {
     private var completion: (() -> Void)?
     public private(set) var isSaving = false
 
-    public init(initialMemo: String, palette: ChromePalette, save: @escaping Save) {
+    private let groupTitle: String?
+
+    public convenience init(initialMemo: String, palette: ChromePalette, save: @escaping Save) {
+        self.init(initialMemo: initialMemo, groupTitle: nil, palette: palette, save: save)
+    }
+
+    init(initialMemo: String, groupTitle: String?, palette: ChromePalette, save: @escaping Save) {
+        self.groupTitle = groupTitle
         self.save = save
         let panel = NSPanel(
             contentRect: NSRect(x: 0, y: 0, width: 360, height: 150),
@@ -29,7 +37,7 @@ public final class MemoEditorSheet: NSWindowController, NSTextFieldDelegate {
             backing: .buffered,
             defer: true
         )
-        panel.title = "タブメモ"
+        panel.title = groupTitle ?? "タブメモ"
         panel.appearance = palette.appearance
         super.init(window: panel)
         buildContent(in: panel)
@@ -44,7 +52,7 @@ public final class MemoEditorSheet: NSWindowController, NSTextFieldDelegate {
     }
 
     private func buildContent(in panel: NSPanel) {
-        let title = NSTextField(labelWithString: "タブメモ")
+        let title = NSTextField(labelWithString: panel.title)
         title.font = .systemFont(ofSize: 15, weight: .semibold)
         remainingLabel.textColor = .secondaryLabelColor
         remainingLabel.font = .systemFont(ofSize: 12)
@@ -52,12 +60,12 @@ public final class MemoEditorSheet: NSWindowController, NSTextFieldDelegate {
         let header = NSStackView(views: [title, NSView(), remainingLabel])
         header.orientation = .horizontal
 
-        field.placeholderString = "用途を短くメモ（任意）"
+        field.placeholderString = groupTitle == nil ? "用途を短くメモ（任意）" : "グループ名（1〜30文字）"
         field.delegate = self
         field.lineBreakMode = .byClipping
         field.cell?.isScrollable = true
         field.cell?.wraps = false
-        field.setAccessibilityLabel("タブメモ")
+        field.setAccessibilityLabel(panel.title)
 
         errorLabel.textColor = .systemRed
         errorLabel.font = .systemFont(ofSize: 12)
@@ -138,7 +146,7 @@ public final class MemoEditorSheet: NSWindowController, NSTextFieldDelegate {
     private func textDidChange() {
         let editor = field.currentEditor() as? NSTextView
         let composing = editor?.hasMarkedText() ?? false
-        if !composing {
+        if !composing, groupTitle == nil {
             // 31 文字目からは受け付けない。入力・ペーストした分の後ろを削り、もとの文字とカーソルの位置は残す。
             let caret = editor.map { $0.selectedRange().location }
             if let fitted = MemoText.fit(field.stringValue, previous: acceptedText, caret: caret) {
@@ -155,7 +163,7 @@ public final class MemoEditorSheet: NSWindowController, NSTextFieldDelegate {
     }
 
     public func control(_ control: NSControl, textView: NSTextView, doCommandBy selector: Selector) -> Bool {
-        // 変換中の Enter と Escape は IME が受けるので、ここには来ない。
+        guard !textView.hasMarkedText() else { return false }
         switch selector {
         case #selector(NSResponder.insertNewline(_:)):
             saveMemo(nil)
@@ -182,7 +190,18 @@ public final class MemoEditorSheet: NSWindowController, NSTextFieldDelegate {
 
     @objc func saveMemo(_ sender: Any?) {
         guard !isSaving else { return }
-        let value = MemoText.normalizedForSave(MemoText.clamp(field.stringValue))
+        guard (field.currentEditor() as? NSTextView)?.hasMarkedText() != true else { return }
+        let value: String
+        if groupTitle != nil {
+            guard let name = TabGroup.validName(field.stringValue) else {
+                errorLabel.stringValue = "1〜30文字の名前を入力してください。「未分類」、改行、制御文字は使えません。"
+                errorLabel.isHidden = false
+                return
+            }
+            value = name
+        } else {
+            value = MemoText.normalizedForSave(MemoText.clamp(field.stringValue))
+        }
         setSaving(true)
         Task { [weak self] in
             guard let self else { return }

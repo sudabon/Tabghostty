@@ -647,3 +647,51 @@ func TestReopenWithinTheGracePeriodKeepsTheSize(t *testing.T) {
 		t.Fatalf("PTY = %d cols x %d rows, want 176x63", cols, rows)
 	}
 }
+
+func TestReopenGroupMembership(t *testing.T) {
+	for _, mode := range []string{"hidden", "expired", "immediate"} {
+		for _, dissolve := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/dissolve=%v", mode, dissolve), func(t *testing.T) {
+				extra := ""
+				if mode == "immediate" {
+					extra = `,"undo_close":{"grace_seconds":0}`
+				}
+				m := undoManager(t, extra)
+				s, other := mustCreate(t, m, t.TempDir()), mustCreate(t, m, t.TempDir())
+				g := testGroup("Project", s.ID)
+				setGroups(t, m, g)
+				if err := m.Delete(s.ID); err != nil {
+					t.Fatal(err)
+				}
+				if mode == "expired" {
+					m.expire(hiddenOf(t, m, s.ID))
+				}
+				if !slices.Equal(listIDs(m), []string{other.ID}) || len(layoutOf(m).Groups[0].Members) != 0 {
+					t.Fatal("closed tab still listed")
+				}
+				if dissolve {
+					setGroups(t, m)
+					g = testGroup(g.Name)
+				} else {
+					g.Name = "Renamed"
+					g.Members = []string{}
+				}
+				setGroups(t, m, g)
+				got, err := m.ReopenClosed()
+				if err != nil {
+					t.Fatal(err)
+				}
+				if (got == s) != (mode == "hidden") || !slices.Equal(listIDs(m), []string{got.ID, other.ID}) {
+					t.Fatal(listIDs(m))
+				}
+				var want []string
+				if !dissolve {
+					want = []string{got.ID}
+				}
+				if x := layoutOf(m).Groups[0]; x.ID != g.ID || !slices.Equal(x.Members, want) {
+					t.Fatal(x)
+				}
+			})
+		}
+	}
+}

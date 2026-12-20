@@ -33,6 +33,8 @@ public enum SessionEvent: Equatable, Sendable {
 /// アクティブセッションはこのクライアントだけのもので、ほかのクライアントには影響しない。
 @MainActor
 public final class SessionStore {
+    /// 現在の接続で受け取った一覧に対応する有効な配置。
+    package private(set) var tabLayout: TabLayout?
     /// デーモンの順序どおりのセッション一覧。
     public private(set) var sessions: [SessionInfo] = []
     /// アクティブセッションの ID。無ければ nil。
@@ -61,14 +63,20 @@ public final class SessionStore {
 
     /// `hello` / `sessions` / `state` / `agent_state` / `notify` フレームを反映する。ほかの種類は無視する。
     public func apply(_ frame: ServerFrame) {
+        apply(frame, layout: nil)
+    }
+
+    package func apply(_ frame: ServerFrame, layout: TabLayout?) {
         var event: SessionEvent?
         switch frame {
         case .hello(let caps):
             guard capabilities != caps else { return }
             capabilities = caps
+            if !caps.contains("tab_groups") { tabLayout = nil }
         case .sessions(let list):
             // 一覧は丸ごと置き換える。
             sessions = list
+            tabLayout = capabilities.contains("tab_groups") ? layout : nil
             hasReceivedSessions = true
             listGeneration += 1
             selectActiveAfterListChange()
@@ -112,6 +120,7 @@ public final class SessionStore {
     /// 現在の接続の対応機能を空に戻す（接続の始まりと終わりで呼ぶ）。
     public func resetCapabilities() {
         guard !capabilities.isEmpty else { return }
+        tabLayout = nil
         capabilities.removeAll()
         onChange?()
     }

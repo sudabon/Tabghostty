@@ -8,6 +8,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/sudabon/webtabinal/internal/tabgroup"
 )
 
 // fakeClock is a deterministic clock the recorder tests advance by hand.
@@ -864,5 +866,53 @@ func TestRecorderSkipsWriteWhenTheTabSizeIsUnchanged(t *testing.T) {
 	}
 	if snap := h.load(); len(snap.Sessions) != 1 || snap.Sessions[0].Cols != 176 || snap.Sessions[0].Rows != 63 {
 		t.Fatalf("snapshot = %+v, want the entry at 176x63", snap.Sessions)
+	}
+}
+
+func TestRecordGroupChanges(t *testing.T) {
+	clock := newFakeClock()
+	dir := t.TempDir()
+	path := filepath.Join(dir, "tabs", "restore.json")
+	view := Observation{Sessions: []Observed{{Cwd: dir, Memo: "same"}, {Cwd: dir, Memo: "same", Order: 1, Agent: "claude"}}, Groups: []tabgroup.Definition{{ID: groupA, Name: "A"}, {ID: groupB, Name: "Empty"}}}
+	r := StartRecorder(RecorderOpts{Path: path, ObserveLayout: func() Observation { return view }, Now: clock.Now, Ticks: make(chan time.Time)})
+	defer r.Stop()
+	r.Tick()
+	first := clock.Now()
+	clock.Advance(time.Minute)
+	if _, ok := r.tick(); !ok {
+		t.Fatal("compare failed")
+	}
+	if s, err := Load(path); err != nil || !s.UpdatedAt.Equal(first) {
+		t.Fatal("unnecessary write", s, err)
+	}
+	view.Sessions[1].TabGroupID = groupA
+	r.Tick()
+	if s, err := Load(path); err != nil || s.Sessions[0].TabGroupID != "" || s.Sessions[1].TabGroupID != groupA {
+		t.Fatal(s, err)
+	}
+	view.Groups[1].Name = "Renamed"
+	parent := filepath.Dir(path)
+	if err := os.Rename(parent, parent+".bak"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(parent, nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := r.tick(); ok {
+		t.Fatal("failed write marked successful")
+	}
+	if err := os.Remove(parent); err != nil {
+		t.Fatal(err)
+	}
+	r.Tick()
+	if s, err := Load(path); err != nil || s.TabGroups[1].Name != "Renamed" {
+		t.Fatal("retry", s, err)
+	}
+	view.Sessions = nil
+	r.Tick()
+	view.Groups[1].Name = "Final"
+	r.Stop()
+	if s, err := Load(path); err != nil || len(s.Sessions) != 0 || !reflect.DeepEqual(s.TabGroups, view.Groups) {
+		t.Fatal(s, err)
 	}
 }

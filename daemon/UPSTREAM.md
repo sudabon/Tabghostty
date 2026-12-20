@@ -77,6 +77,9 @@ git -C ../webtabinal archive <commit> go.mod go.sum LICENSE cmd internal tests/f
 | `internal/session/manager_list_test.go` | `fix-manager-list-deadlock`（`openspec/changes/fix-manager-list-deadlock` design D3）: `List` を `m.mu` の読み取りロックの中で止め（セッションの `s.mu` を持つ）、書き込みロックを待つゴルーチン（`SetHooks`、タブを閉じる `remove`）が `TryRLock` で見えてから進めても、`List` と書き込み側の両方が終わることの決定的なテスト。並べ替えと重なった一覧が、各タブちょうど 1 回、`Order` が 0 から順、古い順か新しい順のどちらかであることのテスト |
 | `internal/server/list_stall_test.go` | `fix-manager-list-deadlock` design D3: 報告された再現の形。`/bin/sh` の 4 つのタブ（1 つは `exit 0`）を猶予 0 で `DELETE /api/sessions/{id}` で続けて閉じながら、別のゴルーチンで `GET /api/sessions` と `broadcastSessions` を繰り返し、すべてが 5 秒以内に答え、最後の一覧が残ったタブだけであることを確かめる。止まった `Manager` で `Close` が終わらなくてもテストが固まらないよう、後片付けにも期限を付ける |
 | `internal/session/restore_size_test.go` | `restore-tab-size`（`openspec/changes/restore-tab-size` design D2〜D4）: `RestoreSize` の表、`Info` のサイズ（作ったときと `Resize` の後。JSON には出ない）、`CreateRestored` が記録したサイズで PTY・画面モデル・シェル（`resize` の前の `stty size`）を作ること、同じサイズの `Resize` では `SIGWINCH` が出ず違うサイズでは出ることのテスト |
+| `internal/tabgroup/group.go` | `add-tab-groups` のグループ定義。更新時と復元時に UUID とグループ名を共通の規則で検証する。 |
+| `internal/session/groups.go`、`internal/session/groups_test.go` | `add-tab-groups` の配置の取得、リビジョンを照合した一括更新、復元と並行操作のテスト。 |
+| `internal/server/groups_test.go` | `add-tab-groups` の認証、機能宣言、応答、初期同期と複数クライアントへの配信のテスト。 |
 
 ### 変更したファイル
 
@@ -152,10 +155,15 @@ git -C ../webtabinal archive <commit> go.mod go.sum LICENSE cmd internal tests/f
 | `internal/restore/snapshot.go`、`snapshot_test.go`、`recorder.go`、`recorder_test.go`、`plan.go`、`plan_test.go` | `restore-tab-size`（`openspec/changes/restore-tab-size` design D1・D3）: `Entry` の `cols`・`rows`（`int`、`omitempty`。範囲外の値でもスナップショット全体は読める）、版 1 の項目では 0。`Observed.Cols`・`Rows` をエージェントとシェルの両方の項目に写す（サイズだけが変わっても書き直す）。`PlanItem.Cols`・`Rows`（そのまま写し、範囲は作るときに確かめる）。版は 2 のまま |
 | `internal/session/session.go`、`manager.go`、`restore.go`、`closed.go`、`undo.go`、`restore_test.go`、`manager_memo_test.go`、`manager_undo_test.go` | `restore-tab-size` design D2・D3: `Info.Cols`・`Rows`（`json:"-"`。クライアントへの一覧と `ls --json` は変えない）。`Size` と `RestoreSize`（両方が 1〜10000 のときだけそのサイズ、それ以外は 0 で既定の 120×40）。`create` と `CreateRestored` に `size` を足して `CreateOpts.Cols`・`Rows` に渡す（`Create`・`CreateWithMemo` は 0）。`closedEntry.Cols`・`Rows` を `entryFor` で埋め、`reopenEntry` がそのサイズで作る。猶予を過ぎて開き直したタブ・サイズの無い項目・猶予中に開き直したタブのサイズのテスト |
 | `cmd/webtabinal/restore.go`、`restore_test.go`、`restore_live_test.go` | `restore-tab-size` design D2・D3: `restoreSessions.CreateRestored` に `size`。`observedFrom` が `Info` のサイズを写し、`runRestore` が `session.RestoreSize(item.Cols, item.Rows)` のサイズでタブを作る。`fakeManager` が渡されたサイズを記録する。正しい・無い・範囲外のサイズでタブの順番と自動で走るかが変わらないこと、実際のシェルで `resize` の前の `stty size` が記録したサイズになること、`Resize` したサイズが `restore.json` に書かれることのテスト |
+| `internal/session/manager.go`、`internal/session/restore.go` | `add-tab-groups` の一覧と配置を同時に取得する。従来の並べ替えと全 ID の検査を共有し、再起動や復帰時は最初の配信から位置と所属を反映する。 |
+| `internal/session/closed.go`、`internal/session/undo.go`、`internal/session/manager_undo_test.go` | `add-tab-groups` で猶予中と最近閉じたタブに元の所属を保持し、グループが残っている場合だけ戻す。 |
+| `internal/restore/snapshot.go`、`internal/restore/snapshot_test.go`、`internal/restore/recorder.go`、`internal/restore/recorder_test.go`、`internal/restore/plan.go` | `add-tab-groups` の定義と各記録の所属をバージョン 2 の任意項目に追加。壊れた追加情報を除外し、配置だけの変更も比較・保存し、復元計画へ引き継ぐ。 |
+| `cmd/webtabinal/main.go`、`cmd/webtabinal/restore.go`、`cmd/webtabinal/restore_test.go` | `add-tab-groups` で一覧と所属を同時に観測し、復元に成功した記録から新しいセッション ID へ所属を渡す。 |
+| `internal/server/capabilities.go`、`internal/server/server.go`、`internal/server/api.go`、`internal/server/ws.go` | `add-tab-groups` の `tab_groups` 宣言と認証付き `PUT /api/tab-groups`。初期同期と一覧配信の順序を保ち、同じ時点の配置を送る。 |
 
 ## 取り込み元から引き継いだ既知の問題
 
-- 既定のビルド（charmbracelet）で `go test -race` を実行すると、`internal/vtscreen` と、セッションを作る `internal/server` のテストが data race で失敗する。
+- 既定のビルド（charmbracelet）で `go test -race` を実行すると、`internal/vtscreen` と、セッションを作る `internal/session`、`internal/server` のテストが data race で失敗する。
   - 取り込み元の `6dca08f` でも同じように失敗する。
   - 原因は、charmbracelet/x/vt の `Emulator.Close` と、`drainEmulatorReplies` の `Emulator.Read` の競合である。
   - そのため、`make daemon-test` は既定のビルドを `-race` なしで実行する。ghostty のビルドは `-race` 付きで実行し、通っている。同梱するデーモンは ghostty のビルドなので、この競合の影響を受けない。

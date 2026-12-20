@@ -607,3 +607,76 @@ import TerminalCore
         #expect(!harness.shell.isModalOpen)
     }
 }
+
+extension TabOperationsTests {
+    @Test func groupedDestinationsUseFullOrder() throws {
+        let x = TabGroup(name: "X", members: ["a", "b"])
+        let y = TabGroup(name: "Y", members: ["c", "d"])
+        let z = TabGroup(name: "Z")
+        let base = TabLayout(revision: "1", ids: ["a", "b", "c", "d", "e"], groups: [x, y, z])
+        let rows = SidebarRow.build(count: 5, layout: base, folded: [x.id])
+        // X(折りたたみ), Y, c, d, Z(空), 未分類, e
+        let cases: [(id: String, row: Int, on: Bool, order: String, group: UUID?)] = [
+            ("d", 0, true, "abdce", x.id), ("d", 1, false, "abdce", x.id),
+            ("b", 2, false, "abcde", y.id), ("d", 2, false, "abdce", y.id),
+            ("a", 4, false, "bcdae", y.id), ("a", 4, true, "bcdae", z.id),
+            ("d", 5, false, "abcde", z.id), ("a", 5, true, "bcdea", nil),
+            ("a", 6, false, "bcdae", nil), ("e", 1, true, "abcde", y.id),
+        ]
+        for c in cases {
+            let drop = try #require(base.destination(in: rows, row: c.row, onHeader: c.on))
+            let moved = try #require(base.moving(c.id, to: drop))
+            #expect(moved.ids.joined() == c.order)
+            #expect(moved.group(of: c.id) == c.group)
+            for group in moved.groups {
+                #expect(group.members == moved.ids.filter { moved.group(of: $0) == group.id })
+            }
+        }
+        #expect(base.moving("b", to: TabDrop(group: x.id, before: "c")) == nil)
+        #expect(base.moving("a", to: TabDrop(group: UUID(), before: nil)) == nil)
+        #expect(base.moving("gone", to: TabDrop(group: x.id, before: nil)) == nil)
+        #expect(base.moving("a", to: TabDrop(group: y.id, before: "gone")) == nil)
+        let one = TabLayout(revision: "2", ids: ["a"], groups: [z])
+        let inGroup = try #require(one.moving("a", to: TabDrop(group: z.id, before: "a")))
+        #expect(inGroup.moving("a", to: TabDrop(group: nil, before: nil)) == one)
+    }
+
+    @Test func groupedDragCommitsOnceAndCancelsStaleTargets() async throws {
+        let h = try ShellHarness()
+        let sidebar = h.shell.sidebar
+        let suite = UUID().uuidString
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        sidebar.folds = GroupFolds(defaults: defaults)
+        let tabs = [session("a"), session("b"), session("c"), session("d", state: "running", muted: true)]
+        let x = TabGroup(name: "X", members: ["a", "b"])
+        let y = TabGroup(name: "Y", members: ["c", "d"])
+        let l = TabLayout(revision: "1", ids: ["a", "b", "c", "d"], groups: [x, y])
+        await h.deliver(.hello(caps: ["tab_groups"]))
+        await h.deliver(.sessions(tabs), layout: l)
+        h.shell.select("d")
+        let controller = h.coordinator.activeController
+        sidebar.toggleGroup(x.id)
+        #expect(TabRowView.dragThreshold == 6)
+        #expect(sidebar.dropFeedback(row: 0, proposed: .on) == .on)
+        #expect(sidebar.dropFeedback(row: 2, proposed: .on) == .above)
+        sidebar.tabRowWillBeginDrag(try #require(sidebar.rowView(at: 3)))
+        #expect(sidebar.commitDrop("d", row: 0, operation: .on))
+        #expect(!sidebar.commitDrop("d", row: 0, operation: .on))
+        #expect(await waitUntil { h.api.calls == ["groups"] })
+        let update = try #require(h.api.updates.first)
+        #expect(update.ids == ["a", "b", "d", "c"] && update.groups[0].members == ["a", "b", "d"])
+        #expect(h.store.tabLayout == l && sidebar.folds.ids == [x.id])
+        sidebar.tabRowWillBeginDrag(try #require(sidebar.rowView(at: 3)))
+        let next = TabLayout(revision: "2", ids: update.ids, groups: update.groups)
+        await h.deliver(.sessions([tabs[0], tabs[1], tabs[3], tabs[2]]), layout: next)
+        #expect(!sidebar.commitDrop("d", row: 0, operation: .on))
+        #expect(h.coordinator.activeController === controller && h.store.activeSession?.notificationsMuted == true)
+        #expect(sidebar.folds.ids == [x.id])
+        await h.deliver(.hello(caps: []))
+        await h.deliver(.sessions(tabs))
+        sidebar.tabRowWillBeginDrag(try #require(sidebar.rowView(at: 3)))
+        #expect(sidebar.commitDrop("d", row: 0, operation: .above))
+        #expect(await waitUntil { h.api.calls == ["groups", "order:d,a,b,c"] })
+    }
+}

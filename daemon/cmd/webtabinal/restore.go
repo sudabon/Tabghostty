@@ -12,12 +12,15 @@ import (
 	"github.com/sudabon/webtabinal/internal/restore"
 	"github.com/sudabon/webtabinal/internal/resume"
 	"github.com/sudabon/webtabinal/internal/session"
+	"github.com/sudabon/webtabinal/internal/tabgroup"
 )
 
 // restoreSessions is the slice of session.Manager a restore pass needs. Keeping
 // it narrow lets the startup path be tested without a PTY or an HTTP server.
 type restoreSessions interface {
 	List() []session.Info
+	ListWithLayout() ([]session.Info, session.Layout)
+	RestoreGroups([]tabgroup.Definition, map[string]string)
 	// CreateRestored's preamble is the tab's saved screen, or nil.
 	// Tabghostty: restore-scrollback. Its size is the size to create the tab
 	// at, the zero Size for the default. Tabghostty: restore-tab-size.
@@ -26,6 +29,22 @@ type restoreSessions interface {
 	// ResumeRecord is the session's resume record, which the listing never
 	// carries. Tabghostty: add-precise-agent-resume.
 	ResumeRecord(id string) (resume.Record, bool)
+}
+
+func observeLayout(mgr restoreSessions) restore.Observation {
+	list, layout := mgr.ListWithLayout()
+	view := restore.Observation{Sessions: observedFrom(list, mgr.ResumeRecord)}
+	membership := make(map[string]string)
+	for _, g := range layout.Groups {
+		view.Groups = append(view.Groups, g.Definition)
+		for _, id := range g.Members {
+			membership[id] = g.ID
+		}
+	}
+	for i, o := range view.Sessions {
+		view.Sessions[i].TabGroupID = membership[o.ID]
+	}
+	return view
 }
 
 // observedFrom maps a live session listing onto what the recorder persists.
@@ -104,6 +123,7 @@ func runRestore(mgr restoreSessions, cfg config.RestoreConfig, path, screensDir 
 		logf(logger, "restore: skipped %s (agent %s): %s", skip.Entry.Cwd, skip.Entry.Agent, skip.Reason)
 	}
 
+	membership := make(map[string]string)
 	agents, shells := 0, 0
 	for _, item := range plan.Items {
 		var preamble []byte
@@ -120,6 +140,9 @@ func runRestore(mgr restoreSessions, cfg config.RestoreConfig, path, screensDir 
 		if err != nil {
 			logf(logger, "restore: create session at %s: %v", item.Cwd, err)
 			continue
+		}
+		if item.TabGroupID != "" {
+			membership[s.ID] = item.TabGroupID
 		}
 		if preamble != nil {
 			what := item.Agent
@@ -164,6 +187,9 @@ func runRestore(mgr restoreSessions, cfg config.RestoreConfig, path, screensDir 
 			logf(logger, "restore: %s at %s staged %q without running it", item.Agent, item.Cwd, item.Command)
 		}
 	}
+	// No clients are accepted until runRestore returns. Only successful
+	// creations have an ID here, regardless of skipped or failed entries.
+	mgr.RestoreGroups(snap.TabGroups, membership)
 	created := agents + shells
 	if created > 0 || len(plan.Skips) > 0 {
 		logf(logger, "restore: restored %d tab(s) (%d agent, %d shell), skipped %d", created, agents, shells, len(plan.Skips))

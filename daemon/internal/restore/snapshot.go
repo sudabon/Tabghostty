@@ -11,6 +11,8 @@ import (
 	"os"
 	"path/filepath"
 	"time"
+
+	"github.com/sudabon/webtabinal/internal/tabgroup"
 )
 
 // Version is the snapshot schema version Save writes. Load reads versions 1
@@ -31,11 +33,12 @@ const KindShell = "shell"
 
 // Entry describes one recorded tab, an agent tab or a shell tab.
 type Entry struct {
-	Order  int       `json:"order"`
-	Cwd    string    `json:"cwd"`
-	Memo   string    `json:"memo"`
-	Agent  string    `json:"agent"`
-	SeenAt time.Time `json:"seen_at"`
+	TabGroupID string    `json:"tab_group_id,omitempty"`
+	Order      int       `json:"order"`
+	Cwd        string    `json:"cwd"`
+	Memo       string    `json:"memo"`
+	Agent      string    `json:"agent"`
+	SeenAt     time.Time `json:"seen_at"`
 	// Kind is the kind of tab the entry describes: KindAgent or KindShell.
 	Kind string `json:"kind,omitempty"`
 	// Argv is a resume command recorded as an argument list. BuildPlan types
@@ -62,9 +65,10 @@ type Entry struct {
 
 // Snapshot is the on-disk form of the recorded session set.
 type Snapshot struct {
-	Version   int       `json:"version"`
-	UpdatedAt time.Time `json:"updated_at"`
-	Sessions  []Entry   `json:"sessions"`
+	TabGroups []tabgroup.Definition `json:"tab_groups,omitempty"`
+	Version   int                   `json:"version"`
+	UpdatedAt time.Time             `json:"updated_at"`
+	Sessions  []Entry               `json:"sessions"`
 }
 
 // Save replaces the snapshot at path atomically. It writes a temporary file in
@@ -123,9 +127,25 @@ func Load(path string) (Snapshot, error) {
 	if err != nil {
 		return Snapshot{Version: Version}, fmt.Errorf("read restore snapshot: %w", err)
 	}
-	var snap Snapshot
-	if err := json.Unmarshal(data, &snap); err != nil {
+	// Decode the optional additions separately. Bad group data must never
+	// make the underlying session records unreadable.
+	var disk struct {
+		Snapshot
+		TabGroups json.RawMessage `json:"tab_groups"`
+		Sessions  []struct {
+			Entry
+			TabGroupID json.RawMessage `json:"tab_group_id"`
+		} `json:"sessions"`
+	}
+	if err := json.Unmarshal(data, &disk); err != nil {
 		return Snapshot{Version: Version}, fmt.Errorf("parse restore snapshot %s: %w", path, err)
+	}
+	snap := disk.Snapshot
+	if disk.Sessions != nil {
+		snap.Sessions = make([]Entry, len(disk.Sessions))
+		for i, item := range disk.Sessions {
+			snap.Sessions[i] = item.Entry
+		}
 	}
 	switch snap.Version {
 	case 1:
@@ -144,7 +164,18 @@ func Load(path string) (Snapshot, error) {
 			e.Rows = 0
 		}
 	case 2:
+		snap.TabGroups = validGroups(disk.TabGroups)
+		known := make(map[string]bool, len(snap.TabGroups))
+		for _, g := range snap.TabGroups {
+			known[g.ID] = true
+		}
 		for i := range snap.Sessions {
+			var id string
+			if json.Unmarshal(disk.Sessions[i].TabGroupID, &id) == nil {
+				if id = tabgroup.CanonicalID(id); known[id] {
+					snap.Sessions[i].TabGroupID = id
+				}
+			}
 			if snap.Sessions[i].Kind == "" {
 				snap.Sessions[i].Kind = KindAgent
 			}
@@ -154,4 +185,30 @@ func Load(path string) (Snapshot, error) {
 	}
 	snap.Version = Version
 	return snap, nil
+}
+
+// Even a malformed second definition makes its ID ambiguous.
+func validGroups(raw json.RawMessage) []tabgroup.Definition {
+	var items []json.RawMessage
+	if json.Unmarshal(raw, &items) != nil {
+		return nil
+	}
+	var candidates []tabgroup.Definition
+	counts := make(map[string]int)
+	for _, item := range items {
+		var d tabgroup.Definition
+		err := json.Unmarshal(item, &d)
+		g, ok := d.Normalize()
+		counts[g.ID]++
+		if err == nil && ok {
+			candidates = append(candidates, g)
+		}
+	}
+	var out []tabgroup.Definition
+	for _, g := range candidates {
+		if counts[g.ID] == 1 {
+			out = append(out, g)
+		}
+	}
+	return out
 }

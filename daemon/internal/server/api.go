@@ -144,6 +144,27 @@ func (s *Server) handleListClosed(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"closed": s.hub.manager.ClosedTabs()})
 }
 
+func (s *Server) handleTabGroups(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		session.Layout
+		IDs []string `json:"ids"`
+	}
+	decoder := json.NewDecoder(r.Body)
+	if decoder.Decode(&body) != nil || decoder.Decode(new(any)) != io.EOF {
+		http.Error(w, "invalid layout", http.StatusBadRequest)
+		return
+	}
+	if err := s.hub.manager.UpdateLayout(body.Revision, body.IDs, body.Groups); err != nil {
+		status := http.StatusBadRequest
+		if errors.Is(err, session.ErrStaleLayout) {
+			status = http.StatusConflict
+		}
+		http.Error(w, err.Error(), status)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
 func (s *Server) handleReorderSessions(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		IDs []string `json:"ids"`
